@@ -1,0 +1,3 @@
+-keepattributes SourceFile,LineNumberTable
+-keep class dev.teffun.calc.data.HistoryEntry { *; }
+-dontwarn org.robolectric.**

@@ -1,0 +1,571 @@
+package dev.teffun.calc.engine
+
+import java.math.BigDecimal
+import java.math.MathContext
+import java.math.RoundingMode
+
+enum class DecimalSeparator(val char: Char, val label: String) {
+    DOT('.', "Dot (.)"),
+    COMMA(',', "Comma (,)")
+}
+
+enum class RoundingOption(val maxDecimals: Int?, val label: String, val shortLabel: String) {
+    SMART(10, "Smart", "Smart"),
+    TWO(2, "2 decimals", "2"),
+    FOUR(4, "4 decimals", "4"),
+    EIGHT(8, "8 decimals", "8"),
+    MAX(14, "Max precision", "Max")
+}
+
+enum class DisplayGlyphKind {
+    DIGIT,
+    DECIMAL,
+    OPERATOR,
+    PAREN,
+    PERCENT,
+    GROUP_SPACE
+}
+
+data class DisplayGlyph(
+    val id: Long,
+    val char: Char,
+    val kind: DisplayGlyphKind,
+    val isTrailingOperator: Boolean = false
+)
+
+sealed interface EvalOutcome {
+    data object Empty : EvalOutcome
+    data class Value(
+        val value: BigDecimal,
+        val formatted: String,
+        val isRounded: Boolean
+    ) : EvalOutcome
+    data class Error(val message: String) : EvalOutcome
+}
+
+data class RepeatOperation(
+    val operator: Char,
+    val operand: BigDecimal
+)
+
+data class EngineSnapshot(
+    val glyphs: List<DisplayGlyph>,
+    val rawExpression: String,
+    val formattedExpression: String,
+    val outcome: EvalOutcome,
+    val activeTrailingOperator: Char?
+)
+
+object ExpressionEngine {
+    const val OP_ADD = '+'
+    const val OP_SUB = '−'
+    const val OP_MUL = '×'
+    const val OP_DIV = '÷'
+    const val GROUP_SEPARATOR = '\u202F'
+
+    private val INTERNAL_MC = MathContext(34, RoundingMode.HALF_UP)
+    private val SCIENTIFIC_HIGH = BigDecimal("1E13")
+    private val SCIENTIFIC_LOW = BigDecimal("1E-8")
+    private val ZERO = BigDecimal.ZERO
+    private val HUNDRED = BigDecimal("100")
+
+    fun isOperator(ch: Char): Boolean = ch == OP_ADD || ch == OP_SUB || ch == OP_MUL || ch == OP_DIV
+
+    fun buildDisplayGlyphs(
+        tokens: List<RawGlyph>,
+        separator: DecimalSeparator,
+        grouping: Boolean
+    ): List<DisplayGlyph> {
+        val raw = tokens.joinToString("") { it.ch.toString() }
+        val result = ArrayList<DisplayGlyph>(tokens.size + 8)
+        var i = 0
+        while (i < tokens.size) {
+            val token = tokens[i]
+            if (token.ch.isDigit()) {
+                var end = i
+                var hasDecimalBefore = false
+                if (i > 0 && tokens[i - 1].ch == '.') hasDecimalBefore = true
+                while (end < tokens.size && tokens[end].ch.isDigit()) end++
+                val isFraction = hasDecimalBefore
+                val len = end - i
+                for (offset in 0 until len) {
+                    val t = tokens[i + offset]
+                    result.add(
+                        DisplayGlyph(
+                            id = t.id,
+                            char = t.ch,
+                            kind = DisplayGlyphKind.DIGIT
+                        )
+                    )
+                    val remaining = len - offset - 1
+                    if (grouping && !isFraction && remaining > 0 && remaining % 3 == 0 && len >= 4) {
+                        val nextId = tokens[i + offset + 1].id
+                        result.add(
+                            DisplayGlyph(
+                                id = -(nextId * 31L + remaining),
+                                char = GROUP_SEPARATOR,
+                                kind = DisplayGlyphKind.GROUP_SPACE
+                            )
+                        )
+                    }
+                }
+                i = end
+            } else {
+                val displayChar = when (token.ch) {
+                    '.' -> separator.char
+                    else -> token.ch
+                }
+                val kind = when {
+                    token.ch == '.' -> DisplayGlyphKind.DECIMAL
+                    isOperator(token.ch) -> DisplayGlyphKind.OPERATOR
+                    token.ch == '(' || token.ch == ')' -> DisplayGlyphKind.PAREN
+                    token.ch == '%' -> DisplayGlyphKind.PERCENT
+                    else -> DisplayGlyphKind.DIGIT
+                }
+                val isTrailingOp = i == tokens.lastIndex && isOperator(token.ch) && raw.length > 1
+                result.add(
+                    DisplayGlyph(
+                        id = token.id,
+                        char = displayChar,
+                        kind = kind,
+                        isTrailingOperator = isTrailingOp
+                    )
+                )
+                i++
+            }
+        }
+        return result
+    }
+
+    fun evaluate(
+        expression: String,
+        separator: DecimalSeparator,
+        grouping: Boolean,
+        rounding: RoundingOption,
+        autoCloseParens: Boolean = true
+    ): EvalOutcome {
+        val cleaned = expression.trim()
+        if (cleaned.isEmpty()) return EvalOutcome.Empty
+
+        val normalized = prepareExpression(cleaned, autoCloseParens) ?: return EvalOutcome.Empty
+        if (normalized.isEmpty()) return EvalOutcome.Empty
+
+        val lexed = tokenize(normalized) ?: return EvalOutcome.Error("Invalid expression")
+        if (lexed.isEmpty()) return EvalOutcome.Empty
+
+        // Skip preview when expression is only a standalone number (no operator/paren/percent)
+        val hasCalculation = lexed.any {
+            it is LexToken.Op || it is LexToken.LParen || it is LexToken.RParen || it is LexToken.Percent
+        }
+        if (!hasCalculation) return EvalOutcome.Empty
+
+        return try {
+            val parser = Parser(lexed)
+            val value = parser.parseExpression()
+            if (!parser.isAtEnd()) return EvalOutcome.Error("Invalid expression")
+            val cleanedVal = cleanPrecision(value, rounding)
+            val (formatted, isRounded) = formatNumber(cleanedVal, separator, grouping, rounding)
+            EvalOutcome.Value(cleanedVal, formatted, isRounded)
+        } catch (e: ArithmeticException) {
+            if (e.message?.contains("zero", ignoreCase = true) == true) {
+                EvalOutcome.Error("Can't divide by 0")
+            } else {
+                EvalOutcome.Error("Too large")
+            }
+        } catch (_: NumberFormatException) {
+            EvalOutcome.Error("Too large")
+        }
+    }
+
+    fun evaluateForCommit(
+        expression: String,
+        separator: DecimalSeparator,
+        grouping: Boolean,
+        rounding: RoundingOption
+    ): Pair<EvalOutcome, RepeatOperation?> {
+        val cleaned = expression.trim()
+        if (cleaned.isEmpty()) return EvalOutcome.Empty to null
+        val normalized = prepareExpression(cleaned, autoCloseParens = true) ?: return EvalOutcome.Empty to null
+        val lexed = tokenize(normalized) ?: return EvalOutcome.Error("Invalid expression") to null
+        if (lexed.isEmpty()) return EvalOutcome.Empty to null
+
+        val repeatOp = extractRepeatOperation(lexed)
+
+        return try {
+            val parser = Parser(lexed)
+            val value = parser.parseExpression()
+            if (!parser.isAtEnd()) return EvalOutcome.Error("Invalid expression") to null
+            val cleanedVal = cleanPrecision(value, rounding)
+            val (formatted, isRounded) = formatNumber(cleanedVal, separator, grouping, rounding)
+            EvalOutcome.Value(cleanedVal, formatted, isRounded) to repeatOp
+        } catch (e: ArithmeticException) {
+            val msg = if (e.message?.contains("zero", ignoreCase = true) == true) {
+                "Can't divide by 0"
+            } else {
+                "Too large"
+            }
+            EvalOutcome.Error(msg) to null
+        } catch (_: NumberFormatException) {
+            EvalOutcome.Error("Too large") to null
+        }
+    }
+
+    fun applyRepeat(
+        current: BigDecimal,
+        repeat: RepeatOperation,
+        separator: DecimalSeparator,
+        grouping: Boolean,
+        rounding: RoundingOption
+    ): EvalOutcome {
+        return try {
+            val next = when (repeat.operator) {
+                OP_ADD -> current.add(repeat.operand, INTERNAL_MC)
+                OP_SUB -> current.subtract(repeat.operand, INTERNAL_MC)
+                OP_MUL -> current.multiply(repeat.operand, INTERNAL_MC)
+                OP_DIV -> {
+                    if (repeat.operand.compareTo(ZERO) == 0) {
+                        return EvalOutcome.Error("Can't divide by 0")
+                    }
+                    current.divide(repeat.operand, INTERNAL_MC)
+                }
+                else -> return EvalOutcome.Error("Invalid operation")
+            }
+            val cleanedVal = cleanPrecision(next, rounding)
+            val (formatted, isRounded) = formatNumber(cleanedVal, separator, grouping, rounding)
+            EvalOutcome.Value(cleanedVal, formatted, isRounded)
+        } catch (_: ArithmeticException) {
+            EvalOutcome.Error("Too large")
+        }
+    }
+
+    fun formatRawValueForInput(value: BigDecimal): String {
+        val stripped = if (value.compareTo(ZERO) == 0) ZERO else value.stripTrailingZeros()
+        return stripped.toPlainString().replace('-', OP_SUB)
+    }
+
+    fun formatNumber(
+        value: BigDecimal,
+        separator: DecimalSeparator,
+        grouping: Boolean,
+        rounding: RoundingOption
+    ): Pair<String, Boolean> {
+        if (value.compareTo(ZERO) == 0) return "0" to false
+        val absVal = value.abs()
+
+        val maxAbs = BigDecimal("1E100")
+        if (absVal > maxAbs) throw ArithmeticException("Overflow")
+
+        val useSci = absVal >= SCIENTIFIC_HIGH || (absVal > ZERO && absVal < SCIENTIFIC_LOW)
+        if (useSci) {
+            val sciDecimals = (rounding.maxDecimals ?: 6).coerceIn(2, 6)
+            val mc = MathContext(sciDecimals + 1, RoundingMode.HALF_UP)
+            val rounded = value.round(mc).stripTrailingZeros()
+            val formattedSci = formatScientific(rounded, separator)
+            val wasRounded = rounded.compareTo(value) != 0
+            return formattedSci to wasRounded
+        }
+
+        val maxDecimals = rounding.maxDecimals ?: 12
+        val scaled = value.setScale(maxDecimals, RoundingMode.HALF_UP).stripTrailingZeros()
+        val wasRounded = scaled.compareTo(value) != 0
+        val plain = if (scaled.compareTo(ZERO) == 0) "0" else scaled.toPlainString()
+        val negative = plain.startsWith('-')
+        val unsigned = if (negative) plain.substring(1) else plain
+        val dotIndex = unsigned.indexOf('.')
+        val intPart = if (dotIndex >= 0) unsigned.substring(0, dotIndex) else unsigned
+        val fracPart = if (dotIndex >= 0) unsigned.substring(dotIndex + 1) else null
+
+        val groupedInt = if (grouping && intPart.length >= 4) {
+            buildString(intPart.length + intPart.length / 3) {
+                for (idx in intPart.indices) {
+                    append(intPart[idx])
+                    val rem = intPart.length - idx - 1
+                    if (rem > 0 && rem % 3 == 0) append(GROUP_SEPARATOR)
+                }
+            }
+        } else {
+            intPart
+        }
+
+        val out = buildString {
+            if (negative && groupedInt != "0" || (negative && !fracPart.isNullOrEmpty())) append(OP_SUB)
+            append(groupedInt)
+            if (!fracPart.isNullOrEmpty()) {
+                append(separator.char)
+                append(fracPart)
+            }
+        }
+        return out to wasRounded
+    }
+
+    private fun formatScientific(value: BigDecimal, separator: DecimalSeparator): String {
+        val sciStr = value.toString()
+        val eIdx = sciStr.indexOfAny(charArrayOf('E', 'e'))
+        if (eIdx < 0) return sciStr.replace('-', OP_SUB).replace('.', separator.char)
+        val mantissa = sciStr.substring(0, eIdx)
+            .replace('-', OP_SUB)
+            .replace('.', separator.char)
+        val exponent = sciStr.substring(eIdx + 1)
+            .removePrefix("+")
+            .replace('-', '⁻')
+            .map { toSuperscript(it) }
+            .joinToString("")
+        return "$mantissa×10$exponent"
+    }
+
+    private fun toSuperscript(ch: Char): Char = when (ch) {
+        '0' -> '⁰'
+        '1' -> '¹'
+        '2' -> '²'
+        '3' -> '³'
+        '4' -> '⁴'
+        '5' -> '⁵'
+        '6' -> '⁶'
+        '7' -> '⁷'
+        '8' -> '⁸'
+        '9' -> '⁹'
+        else -> ch
+    }
+
+    private fun cleanPrecision(value: BigDecimal, rounding: RoundingOption): BigDecimal {
+        if (value.compareTo(ZERO) == 0) return ZERO
+        // Snap artifacts like 0.9999999999999999999999999999999999 or (1/3)*3 -> 1
+        val snapMc = MathContext(26, RoundingMode.HALF_UP)
+        val snapped = value.round(snapMc)
+        val diff = value.subtract(snapped, INTERNAL_MC).abs()
+        val relTol = snapped.abs().multiply(BigDecimal("1E-24"), INTERNAL_MC)
+        val candidate = if (diff <= relTol) snapped else value
+
+        // Also catch binary-like smart clean at 14 significant digits for everyday UX (when rounding == SMART)
+        if (rounding == RoundingOption.SMART) {
+            val smartMc = MathContext(15, RoundingMode.HALF_UP)
+            val smartCand = candidate.round(smartMc)
+            val smartDiff = candidate.subtract(smartCand, INTERNAL_MC).abs()
+            val smartTol = smartCand.abs().multiply(BigDecimal("1E-13"), INTERNAL_MC)
+            if (smartDiff <= smartTol && smartCand.stripTrailingZeros().scale() < candidate.stripTrailingZeros().scale()) {
+                return smartCand.stripTrailingZeros()
+            }
+        }
+        return candidate.stripTrailingZeros()
+    }
+
+    fun countUnclosedParens(raw: String): Int {
+        var balance = 0
+        for (ch in raw) {
+            when (ch) {
+                '(' -> balance++
+                ')' -> if (balance > 0) balance--
+            }
+        }
+        return balance
+    }
+
+    fun chooseSmartParen(raw: String): Char {
+        if (raw.isEmpty()) return '('
+        val last = raw.last()
+        val unclosed = countUnclosedParens(raw)
+        return when {
+            last == '(' || isOperator(last) -> '('
+            unclosed > 0 && (last.isDigit() || last == ')' || last == '%' || last == '.') -> ')'
+            else -> '('
+        }
+    }
+
+    private fun prepareExpression(raw: String, autoCloseParens: Boolean): String? {
+        val sb = StringBuilder(raw.replace(',', '.'))
+        while (sb.isNotEmpty()) {
+            val last = sb.last()
+            if (isOperator(last) || last == '(' || last == '.') {
+                sb.deleteCharAt(sb.lastIndex)
+            } else {
+                break
+            }
+        }
+        if (sb.isEmpty()) return null
+        if (autoCloseParens) {
+            val open = countUnclosedParens(sb.toString())
+            repeat(open) { sb.append(')') }
+        }
+        return sb.toString()
+    }
+
+    private sealed interface LexToken {
+        data class Num(val value: BigDecimal) : LexToken
+        data class Op(val ch: Char) : LexToken
+        data object LParen : LexToken
+        data object RParen : LexToken
+        data object Percent : LexToken
+    }
+
+    private fun tokenize(input: String): List<LexToken>? {
+        val raw = ArrayList<LexToken>(input.length)
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            when {
+                ch.isWhitespace() || ch == GROUP_SEPARATOR -> i++
+                ch.isDigit() || ch == '.' -> {
+                    val start = i
+                    var seenDot = false
+                    while (i < input.length && (input[i].isDigit() || input[i] == '.')) {
+                        if (input[i] == '.') {
+                            if (seenDot) return null
+                            seenDot = true
+                        }
+                        i++
+                    }
+                    val numStr = input.substring(start, i)
+                    val bd = if (numStr == ".") ZERO else numStr.toBigDecimalOrNull() ?: return null
+                    raw.add(LexToken.Num(bd))
+                }
+                isOperator(ch) || ch == '-' -> {
+                    val op = if (ch == '-') OP_SUB else ch
+                    raw.add(LexToken.Op(op))
+                    i++
+                }
+                ch == '(' -> {
+                    raw.add(LexToken.LParen)
+                    i++
+                }
+                ch == ')' -> {
+                    raw.add(LexToken.RParen)
+                    i++
+                }
+                ch == '%' -> {
+                    raw.add(LexToken.Percent)
+                    i++
+                }
+                else -> return null
+            }
+        }
+
+        // Insert implicit multiplication: 2( -> 2×(, )( -> )×(, )2 -> )×2, %( -> %×(, %2 -> %×2
+        val result = ArrayList<LexToken>(raw.size + 4)
+        for (idx in raw.indices) {
+            val token = raw[idx]
+            if (result.isNotEmpty()) {
+                val prev = result.last()
+                val needsMul =
+                    (prev is LexToken.Num && token is LexToken.LParen) ||
+                        (prev is LexToken.RParen && (token is LexToken.LParen || token is LexToken.Num)) ||
+                        (prev is LexToken.Percent && (token is LexToken.LParen || token is LexToken.Num))
+                if (needsMul) result.add(LexToken.Op(OP_MUL))
+            }
+            result.add(token)
+        }
+        return result
+    }
+
+    private fun extractRepeatOperation(tokens: List<LexToken>): RepeatOperation? {
+        if (tokens.size < 3) return null
+        val last = tokens.last()
+        val prev = tokens[tokens.size - 2]
+        if (last is LexToken.Num && prev is LexToken.Op) {
+            return RepeatOperation(prev.ch, last.value)
+        }
+        return null
+    }
+
+    private class Parser(private val tokens: List<LexToken>) {
+        private var pos = 0
+
+        fun isAtEnd(): Boolean = pos >= tokens.size
+
+        fun parseExpression(): BigDecimal {
+            var left = parseTerm()
+            while (pos < tokens.size) {
+                val next = tokens[pos]
+                if (next is LexToken.Op && (next.ch == OP_ADD || next.ch == OP_SUB)) {
+                    pos++
+                    val (right, isTrailingPercent) = parseTermWithPercentFlag()
+                    val adjustedRight = if (isTrailingPercent) {
+                        left.multiply(right, INTERNAL_MC)
+                    } else {
+                        right
+                    }
+                    left = if (next.ch == OP_ADD) {
+                        left.add(adjustedRight, INTERNAL_MC)
+                    } else {
+                        left.subtract(adjustedRight, INTERNAL_MC)
+                    }
+                } else {
+                    break
+                }
+            }
+            return left
+        }
+
+        private fun parseTerm(): BigDecimal = parseTermWithPercentFlag().first
+
+        private fun parseTermWithPercentFlag(): Pair<BigDecimal, Boolean> {
+            val firstPair = parseUnaryWithPercentFlag()
+            var left = firstPair.first
+            var isPurePercent = firstPair.second
+            while (pos < tokens.size) {
+                val next = tokens[pos]
+                if (next is LexToken.Op && (next.ch == OP_MUL || next.ch == OP_DIV)) {
+                    isPurePercent = false
+                    pos++
+                    val right = parseUnary()
+                    left = if (next.ch == OP_MUL) {
+                        left.multiply(right, INTERNAL_MC)
+                    } else {
+                        if (right.compareTo(ZERO) == 0) {
+                            throw ArithmeticException("Division by zero")
+                        }
+                        left.divide(right, INTERNAL_MC)
+                    }
+                } else {
+                    break
+                }
+            }
+            return left to isPurePercent
+        }
+
+        private fun parseUnary(): BigDecimal = parseUnaryWithPercentFlag().first
+
+        private fun parseUnaryWithPercentFlag(): Pair<BigDecimal, Boolean> {
+            val token = tokens.getOrNull(pos) ?: return ZERO to false
+            if (token is LexToken.Op && (token.ch == OP_SUB || token.ch == OP_ADD)) {
+                pos++
+                val inner = parseUnaryWithPercentFlag()
+                val signed = if (token.ch == OP_SUB) inner.first.negate() else inner.first
+                return signed to inner.second
+            }
+            return parsePostfix()
+        }
+
+        private fun parsePostfix(): Pair<BigDecimal, Boolean> {
+            var value = parsePrimary()
+            var hasPercent = false
+            while (pos < tokens.size && tokens[pos] is LexToken.Percent) {
+                pos++
+                value = value.divide(HUNDRED, INTERNAL_MC)
+                hasPercent = true
+            }
+            return value to hasPercent
+        }
+
+        private fun parsePrimary(): BigDecimal {
+            val token = tokens.getOrNull(pos) ?: return ZERO
+            return when (token) {
+                is LexToken.Num -> {
+                    pos++
+                    token.value
+                }
+                is LexToken.LParen -> {
+                    pos++
+                    val inner = parseExpression()
+                    if (tokens.getOrNull(pos) is LexToken.RParen) pos++
+                    inner
+                }
+                else -> throw IllegalArgumentException("Unexpected token")
+            }
+        }
+    }
+}
+
+data class RawGlyph(
+    val id: Long,
+    val ch: Char
+)
