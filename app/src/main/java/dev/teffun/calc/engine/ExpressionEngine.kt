@@ -30,7 +30,8 @@ enum class DisplayGlyphKind {
     OPERATOR,
     PAREN,
     PERCENT,
-    GROUP_SPACE
+    GROUP_SPACE,
+    OPERATOR_SPACE
 }
 
 data class DisplayGlyph(
@@ -83,7 +84,6 @@ object ExpressionEngine {
         separator: DecimalSeparator,
         grouping: Boolean
     ): List<DisplayGlyph> {
-        val raw = tokens.joinToString("") { it.ch.toString() }
         val result = ArrayList<DisplayGlyph>(tokens.size + 8)
         var i = 0
         while (i < tokens.size) {
@@ -109,7 +109,7 @@ object ExpressionEngine {
                         val nextId = tokens[i + offset + 1].id
                         result.add(
                             DisplayGlyph(
-                                id = -(nextId * 31L + remaining),
+                                id = -nextId * 3,
                                 char = GROUP_SEPARATOR,
                                 kind = DisplayGlyphKind.GROUP_SPACE
                             )
@@ -129,7 +129,10 @@ object ExpressionEngine {
                     token.ch == '%' -> DisplayGlyphKind.PERCENT
                     else -> DisplayGlyphKind.DIGIT
                 }
-                val isTrailingOp = i == tokens.lastIndex && isOperator(token.ch) && raw.length > 1
+                val isTrailingOp = i == tokens.lastIndex && isOperator(token.ch) && tokens.size > 1
+                val prev = tokens.getOrNull(i - 1)?.ch
+                val binary = isOperator(token.ch) && prev != null && prev != '(' && !isOperator(prev)
+                if (binary) result.add(DisplayGlyph(-token.id * 3 + 1, ' ', DisplayGlyphKind.OPERATOR_SPACE))
                 result.add(
                     DisplayGlyph(
                         id = token.id,
@@ -138,6 +141,9 @@ object ExpressionEngine {
                         isTrailingOperator = isTrailingOp
                     )
                 )
+                if (binary && !isTrailingOp) {
+                    result.add(DisplayGlyph(-token.id * 3 + 2, ' ', DisplayGlyphKind.OPERATOR_SPACE))
+                }
                 i++
             }
         }
@@ -170,9 +176,7 @@ object ExpressionEngine {
             val parser = Parser(lexed)
             val value = parser.parseExpression()
             if (!parser.isAtEnd()) return EvalOutcome.Error(EvalErrorReason.INVALID_EXPRESSION)
-            val cleanedVal = cleanPrecision(value, rounding)
-            val (formatted, isRounded) = formatNumber(cleanedVal, separator, grouping, rounding)
-            EvalOutcome.Value(cleanedVal, formatted, isRounded)
+            displayValue(value, separator, grouping, rounding)
         } catch (e: ArithmeticException) {
             if (e.message?.contains("zero", ignoreCase = true) == true) {
                 EvalOutcome.Error(EvalErrorReason.DIVIDE_BY_ZERO)
@@ -202,9 +206,7 @@ object ExpressionEngine {
             val parser = Parser(lexed)
             val value = parser.parseExpression()
             if (!parser.isAtEnd()) return EvalOutcome.Error(EvalErrorReason.INVALID_EXPRESSION) to null
-            val cleanedVal = cleanPrecision(value, rounding)
-            val (formatted, isRounded) = formatNumber(cleanedVal, separator, grouping, rounding)
-            EvalOutcome.Value(cleanedVal, formatted, isRounded) to repeatOp
+            displayValue(value, separator, grouping, rounding) to repeatOp
         } catch (e: ArithmeticException) {
             val reason = if (e.message?.contains("zero", ignoreCase = true) == true) {
                 EvalErrorReason.DIVIDE_BY_ZERO
@@ -237,17 +239,56 @@ object ExpressionEngine {
                 }
                 else -> return EvalOutcome.Error(EvalErrorReason.INVALID_OPERATION)
             }
-            val cleanedVal = cleanPrecision(next, rounding)
-            val (formatted, isRounded) = formatNumber(cleanedVal, separator, grouping, rounding)
-            EvalOutcome.Value(cleanedVal, formatted, isRounded)
+            displayValue(next, separator, grouping, rounding)
         } catch (_: ArithmeticException) {
             EvalOutcome.Error(EvalErrorReason.TOO_LARGE)
         }
     }
 
+    private fun displayValue(
+        value: BigDecimal,
+        separator: DecimalSeparator,
+        grouping: Boolean,
+        rounding: RoundingOption
+    ): EvalOutcome.Value {
+        // Formatting must never truncate the operand used by the next input or repeat.
+        val (label, rounded) = formatNumber(value, separator, grouping, rounding)
+        return EvalOutcome.Value(value, label, rounded)
+    }
+
+    private val operand = Regex("""[0-9][0-9\u202F]*(?:[,.][0-9]+)?""")
+
+    fun compactHistory(label: String, separator: DecimalSeparator, rounding: RoundingOption): String =
+        operand.replace(label) { match ->
+            val raw = match.value.replace(GROUP_SEPARATOR.toString(), "").replace(',', '.')
+            val value = raw.toBigDecimal()
+            if (value <= BigDecimal("1E100") && (value >= SCIENTIFIC_HIGH || value > ZERO && value < SCIENTIFIC_LOW)) {
+                formatNumber(value, separator, false, rounding).first
+            } else match.value
+        }
+
     fun formatRawValueForInput(value: BigDecimal): String {
         val stripped = if (value.compareTo(ZERO) == 0) ZERO else value.stripTrailingZeros()
         return stripped.toPlainString().replace('-', OP_SUB)
+    }
+
+    private const val SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+    private val scientificLiteral = Regex("""([0-9]+(?:\.[0-9]+)?)×10(⁻?[$SUPERSCRIPTS]+)""")
+
+    // History stores display text. Decode the exponent before passing it back to the input lexer.
+    fun rawFromDisplay(text: String): String? {
+        val compact = text.replace(GROUP_SEPARATOR.toString(), "").replace(" ", "")
+            .replace(',', '.').replace('-', OP_SUB)
+        val raw = scientificLiteral.replace(compact) { match ->
+            val exp = match.groupValues[2].map {
+                if (it == '⁻') '-' else '0' + SUPERSCRIPTS.indexOf(it)
+            }.joinToString("").toIntOrNull()
+            if (exp == null || exp !in -10000..100) match.value
+            else match.groupValues[1].toBigDecimal().scaleByPowerOfTen(exp).toPlainString()
+        }
+        return raw.takeIf { it.isNotEmpty() && it.all { ch ->
+            ch.isDigit() || ch in ".()%" || isOperator(ch)
+        } }
     }
 
     fun formatNumber(
@@ -273,8 +314,9 @@ object ExpressionEngine {
         }
 
         val maxDecimals = rounding.maxDecimals ?: 12
-        val scaled = value.setScale(maxDecimals, RoundingMode.HALF_UP).stripTrailingZeros()
-        val wasRounded = scaled.compareTo(value) != 0
+        val display = cleanPrecision(value, rounding)
+        val scaled = display.setScale(maxDecimals, RoundingMode.HALF_UP).stripTrailingZeros()
+        val wasRounded = scaled.compareTo(display) != 0
         val plain = if (scaled.compareTo(ZERO) == 0) "0" else scaled.toPlainString()
         val negative = plain.startsWith('-')
         val unsigned = if (negative) plain.substring(1) else plain
@@ -320,19 +362,8 @@ object ExpressionEngine {
         return "$mantissa×10$exponent"
     }
 
-    private fun toSuperscript(ch: Char): Char = when (ch) {
-        '0' -> '⁰'
-        '1' -> '¹'
-        '2' -> '²'
-        '3' -> '³'
-        '4' -> '⁴'
-        '5' -> '⁵'
-        '6' -> '⁶'
-        '7' -> '⁷'
-        '8' -> '⁸'
-        '9' -> '⁹'
-        else -> ch
-    }
+    private fun toSuperscript(ch: Char): Char =
+        if (ch in '0'..'9') SUPERSCRIPTS[ch - '0'] else ch
 
     private fun cleanPrecision(value: BigDecimal, rounding: RoundingOption): BigDecimal {
         if (value.compareTo(ZERO) == 0) return ZERO

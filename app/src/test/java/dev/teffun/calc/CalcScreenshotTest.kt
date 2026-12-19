@@ -359,14 +359,14 @@ class CalcScreenshotTest {
 
         triggerDelete = true
         composeRule.mainClock.advanceTimeBy(55L)
-        // Mid-exit (~55ms of 130ms exit), display "2" must still exist while smoothly transitioning to "0"
+        // The outgoing digit remains visible during the reverse stroke.
         composeRule.onAllNodesWithText("2").assertCountEquals(2)
         composeRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/01e_delete_last_digit_mid.png")
 
         composeRule.mainClock.advanceTimeBy(220L)
-        // After exit completes, only the keypad "2" remains and display shows "0" alongside keypad "0"
+        // The empty display contains only a caret. Both digits belong to the keypad.
         composeRule.onAllNodesWithText("2").assertCountEquals(1)
-        composeRule.onAllNodesWithText("0").assertCountEquals(2)
+        composeRule.onAllNodesWithText("0").assertCountEquals(1)
     }
 
     @Test

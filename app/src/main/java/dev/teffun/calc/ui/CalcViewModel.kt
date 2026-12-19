@@ -26,9 +26,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 
+data class ResultPrefix(
+    val value: BigDecimal,
+    val length: Int,
+    val lastId: Long,
+    val forceRounded: Boolean = false
+)
+
 data class CalcUiState(
     val tokens: List<RawGlyph> = emptyList(),
     val glyphs: List<DisplayGlyph> = emptyList(),
+    val resultPrefix: ResultPrefix? = null,
+    val resultLabel: String = "",
     val previousExpression: String? = null,
     val previewOutcome: EvalOutcome = EvalOutcome.Empty,
     val justEvaluated: Boolean = false,
@@ -47,7 +56,7 @@ data class CalcUiState(
         get() = tokens.joinToString("") { it.ch.toString() }
 
     val formattedExpression: String
-        get() = glyphs.joinToString("") { it.char.toString() }
+        get() = resultLabel + glyphs.joinToString("") { it.char.toString() }
 
     val isEmpty: Boolean
         get() = tokens.isEmpty()
@@ -92,7 +101,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
 
             val nextTokens = if (shouldReplaceLeadingZero(base)) {
                 base.dropLast(1) + RawGlyph(nextId(), digit)
-            } else if (base.size < MAX_EXPRESSION_LENGTH) {
+            } else if (base.size < current.inputLimit) {
                 base + RawGlyph(nextId(), digit)
             } else {
                 base
@@ -119,11 +128,12 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 current.tokens
             }
-            if (currentNumberHasDecimal(base) || base.size >= MAX_EXPRESSION_LENGTH) {
+            if (currentNumberHasDecimal(base) || base.size >= current.inputLimit) {
                 return@update current
             }
             val last = base.lastOrNull()?.ch
             val prefixZero = last == null || ExpressionEngine.isOperator(last) || last == '('
+            if (prefixZero && base.size + 2 > current.inputLimit) return@update current
             val added = buildList {
                 if (prefixZero) add(RawGlyph(nextId(), '0'))
                 add(RawGlyph(nextId(), '.'))
@@ -180,7 +190,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                         last.ch == '.' -> {
                             base.dropLast(1) + RawGlyph(nextId(), op)
                         }
-                        base.size < MAX_EXPRESSION_LENGTH -> {
+                        base.size < current.inputLimit -> {
                             base + RawGlyph(nextId(), op)
                         }
                         else -> base
@@ -188,6 +198,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            if (nextTokens == base || nextTokens.size > current.inputLimit) return@update current
             lastRepeatOp = null
             lastResultValue = null
             recompute(
@@ -213,7 +224,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 current.tokens
             }
-            if (base.size >= MAX_EXPRESSION_LENGTH) return@update current
+            if (base.size >= current.inputLimit) return@update current
             if (paren == ')') {
                 val raw = base.joinToString("") { it.ch.toString() }
                 val last = base.lastOrNull()?.ch ?: return@update current
@@ -240,7 +251,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     fun onPercent() {
         _state.update { current ->
             val base = current.tokens
-            if (base.isEmpty() || base.size >= MAX_EXPRESSION_LENGTH) return@update current
+            if (base.isEmpty() || base.size >= current.inputLimit) return@update current
             val last = base.last().ch
             if (ExpressionEngine.isOperator(last) || last == '(' || last == '.') return@update current
             lastRepeatOp = null
@@ -338,7 +349,10 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
 
         val raw = current.rawExpression
         if (raw.isEmpty()) return
-        val formattedExpr = current.formattedExpression
+        val complete = current.formattedExpression.trimEnd {
+            it == ' ' || it == '(' || it == s.decimalSeparator.char || ExpressionEngine.isOperator(it)
+        }
+        val formattedExpr = complete + ")".repeat(ExpressionEngine.countUnclosedParens(complete))
         val (outcome, extractedRepeat) = ExpressionEngine.evaluateForCommit(
             expression = raw,
             separator = s.decimalSeparator,
@@ -364,9 +378,12 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
         lastResultValue = outcome.value
 
         _state.update { current ->
+            val s = current.settings
+            val label = ExpressionEngine.compactHistory(expressionLabel, s.decimalSeparator, s.roundingOption)
             val updated = current.copy(
                 tokens = resultTokens,
-                previousExpression = "$expressionLabel =",
+                resultPrefix = ResultPrefix(outcome.value, resultTokens.size, resultTokens.last().id),
+                previousExpression = "$label =",
                 previewOutcome = EvalOutcome.Empty,
                 justEvaluated = true,
                 lastRoundedFlag = outcome.isRounded,
@@ -392,20 +409,25 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onRestoreHistory(entry: HistoryEntry, useResultOnly: Boolean) {
         val source = if (useResultOnly) entry.result else entry.expression
-        val cleaned = source
-            .replace(ExpressionEngine.GROUP_SEPARATOR.toString(), "")
-            .replace(" ", "")
-            .replace(',', '.')
-            .replace('-', ExpressionEngine.OP_SUB)
-            .filter { it.isDigit() || it == '.' || it == '(' || it == ')' || it == '%' || ExpressionEngine.isOperator(it) }
-        if (cleaned.isEmpty()) return
+        val cleaned = ExpressionEngine.rawFromDisplay(source) ?: return
+        val tokens = cleaned.map { RawGlyph(nextId(), it) }
+        val restored = if (useResultOnly) {
+            val value = cleaned.replace(ExpressionEngine.OP_SUB, '-').toBigDecimalOrNull() ?: return
+            if (value.abs() > BigDecimal("1E100")) return
+            ResultPrefix(value, tokens.size, tokens.last().id, entry.isRounded)
+        } else null
         lastRepeatOp = null
         lastResultValue = null
         _state.update { current ->
             recompute(
                 current.copy(
-                    tokens = cleaned.map { RawGlyph(nextId(), it) },
-                    previousExpression = if (useResultOnly) "${entry.expression} =" else null,
+                    tokens = tokens,
+                    resultPrefix = restored,
+                    previousExpression = if (useResultOnly) {
+                        val s = current.settings
+                        val label = ExpressionEngine.compactHistory(entry.expression, s.decimalSeparator, s.roundingOption)
+                        "$label ="
+                    } else null,
                     justEvaluated = useResultOnly,
                     lastRoundedFlag = useResultOnly && entry.isRounded,
                     commitTick = current.commitTick + 1,
@@ -460,11 +482,21 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun recompute(state: CalcUiState, skipPreview: Boolean = false): CalcUiState {
         val s = state.settings
-        val glyphs = ExpressionEngine.buildDisplayGlyphs(
-            tokens = state.tokens,
-            separator = s.decimalSeparator,
-            grouping = s.thousandsGrouping
-        )
+        val prefix = state.resultPrefix?.takeIf { result ->
+            state.tokens.getOrNull(result.length - 1)?.id == result.lastId &&
+                state.tokens.getOrNull(result.length)?.ch?.let { ExpressionEngine.isOperator(it) || it == '%' } != false
+        }
+        val formatted = prefix?.let {
+            ExpressionEngine.formatNumber(it.value, s.decimalSeparator, s.thousandsGrouping, s.roundingOption)
+        }
+        // Keep the exact operand in tokens, including digits suppressed by rounding or scientific notation.
+        val glyphs = if (prefix != null && formatted != null) {
+            // Include one preceding digit so a following operator is binary.
+            val suffix = state.tokens.drop(prefix.length - 1)
+            ExpressionEngine.buildDisplayGlyphs(suffix, s.decimalSeparator, s.thousandsGrouping).drop(1)
+        } else {
+            ExpressionEngine.buildDisplayGlyphs(state.tokens, s.decimalSeparator, s.thousandsGrouping)
+        }
         val activeOp = state.tokens.lastOrNull()?.ch?.takeIf {
             ExpressionEngine.isOperator(it) && state.tokens.size > 1
         }
@@ -480,10 +512,17 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
         }
         return state.copy(
             glyphs = glyphs,
+            resultPrefix = prefix,
+            resultLabel = formatted?.first.orEmpty(),
+            previousExpression = state.previousExpression.takeUnless { state.isEmpty },
+            lastRoundedFlag = state.justEvaluated && (formatted?.second == true || prefix?.forceRounded == true),
             previewOutcome = outcome,
             activeOperator = activeOp
         )
     }
+
+    private val CalcUiState.inputLimit: Int
+        get() = MAX_EXPRESSION_LENGTH + (resultPrefix?.length ?: 0)
 
     private fun shouldReplaceLeadingZero(tokens: List<RawGlyph>): Boolean {
         if (tokens.isEmpty()) return false
