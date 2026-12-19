@@ -35,12 +35,12 @@ import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.teffun.calc.ui.theme.CalcFontFamily
 import dev.teffun.calc.ui.theme.CalcPalette
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -61,12 +61,10 @@ fun KeypadButton(
     variant: KeyVariant,
     modifier: Modifier = Modifier,
     isActive: Boolean = false,
-    shapeFeedback: Boolean = true,
-    expressiveMotion: Boolean = true,
     fontSize: TextUnit = when (variant) {
         KeyVariant.OPERATOR -> 32.sp
         KeyVariant.EQUALS -> 34.sp
-        KeyVariant.UTILITY -> 21.sp
+        KeyVariant.UTILITY -> 23.sp
         KeyVariant.DIGIT -> 29.sp
     },
     onPressHaptic: () -> Unit,
@@ -114,33 +112,22 @@ fun KeypadButton(
         variant == KeyVariant.UTILITY -> 40.dp
         else -> 40.dp
     }
-    val pressedRadius: Dp = if (!shapeFeedback) {
-        restRadius
-    } else when (variant) {
+    val pressedRadius: Dp = when (variant) {
         KeyVariant.OPERATOR -> if (isActive) 20.dp else 38.dp
         KeyVariant.EQUALS -> 16.dp
         KeyVariant.UTILITY -> 14.dp
         KeyVariant.DIGIT -> 16.dp
     }
 
-    val spatialSpec = if (expressiveMotion) {
-        MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
-    } else {
-        spring(stiffness = 900f, dampingRatio = Spring.DampingRatioNoBouncy)
-    }
     val cornerRadius by animateDpAsState(
         targetValue = if (pressed) pressedRadius else restRadius,
-        animationSpec = spatialSpec,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "keyRadius"
     )
 
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.935f else 1f,
-        animationSpec = if (expressiveMotion) {
-            spring(stiffness = 780f, dampingRatio = 0.62f)
-        } else {
-            spring(stiffness = 1000f, dampingRatio = Spring.DampingRatioNoBouncy)
-        },
+        animationSpec = spring(stiffness = 780f, dampingRatio = 0.62f),
         label = "keyScale"
     )
 
@@ -174,7 +161,6 @@ fun KeypadButton(
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     pressed = true
-                    // Fire haptic immediately on touch-down for crisp mechanical response
                     onPressHaptic()
 
                     var longFired = false
@@ -215,11 +201,10 @@ fun KeypadButton(
                     text = label,
                     color = contentColor,
                     style = TextStyle(
-                        fontFamily = CalcFontFamily,
+                        fontFamily = FontFamily.Default,
                         fontSize = fontSize,
                         fontWeight = when (variant) {
-                            KeyVariant.OPERATOR, KeyVariant.EQUALS -> FontWeight.Medium
-                            KeyVariant.UTILITY -> FontWeight.Medium
+                            KeyVariant.OPERATOR, KeyVariant.EQUALS, KeyVariant.UTILITY -> FontWeight.Medium
                             KeyVariant.DIGIT -> FontWeight.Normal
                         },
                         fontFeatureSettings = "tnum, lnum"

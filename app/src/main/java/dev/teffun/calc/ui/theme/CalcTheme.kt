@@ -8,21 +8,18 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import dev.teffun.calc.R
 
 object CalcPalette {
     val Background = Color(0xFF0B0C0E)
-    val DisplaySurface = Color(0xFF15171A)
-    val DisplayHighlight = Color(0xFF22252A)
-    val DisplayBorder = Color(0xFF26292F)
+    val DisplaySurface = Color(0xFF191B1F)
+    val DisplayHighlight = Color(0xFF262A30)
+    val DisplayBorder = Color(0xFF2A2E35)
 
     val CardContainer = Color(0xFF17191C)
-    val CardContainerHigh = Color(0xFF202327)
+    val CardContainerHigh = Color(0xFF22252A)
 
     val KeyDigit = Color(0xFF23262B)
     val KeyDigitPressed = Color(0xFF353940)
@@ -73,67 +70,24 @@ private val CalcDarkColorScheme = darkColorScheme(
     onError = Color(0xFF141618)
 )
 
-val CalcFontFamily: FontFamily = FontFamily(
-    Font(
-        resId = R.font.google_sans_flex,
-        weight = FontWeight.Light,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight(300),
-            FontVariation.Setting("ROND", 28f)
-        )
-    ),
-    Font(
-        resId = R.font.google_sans_flex,
-        weight = FontWeight.Normal,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight(400),
-            FontVariation.Setting("ROND", 32f)
-        )
-    ),
-    Font(
-        resId = R.font.google_sans_flex,
-        weight = FontWeight.Medium,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight(500),
-            FontVariation.Setting("ROND", 38f)
-        )
-    ),
-    Font(
-        resId = R.font.google_sans_flex,
-        weight = FontWeight.SemiBold,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight(600),
-            FontVariation.Setting("ROND", 42f)
-        )
-    ),
-    Font(
-        resId = R.font.google_sans_flex,
-        weight = FontWeight.Bold,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight(700),
-            FontVariation.Setting("ROND", 45f)
-        )
-    )
-)
-
 private val BaseTypography = Typography()
 
 val CalcTypography = Typography(
-    displayLarge = BaseTypography.displayLarge.copy(fontFamily = CalcFontFamily, fontFeatureSettings = "tnum, lnum"),
-    displayMedium = BaseTypography.displayMedium.copy(fontFamily = CalcFontFamily, fontFeatureSettings = "tnum, lnum"),
-    displaySmall = BaseTypography.displaySmall.copy(fontFamily = CalcFontFamily, fontFeatureSettings = "tnum, lnum"),
-    headlineLarge = BaseTypography.headlineLarge.copy(fontFamily = CalcFontFamily, fontFeatureSettings = "tnum, lnum"),
-    headlineMedium = BaseTypography.headlineMedium.copy(fontFamily = CalcFontFamily, fontFeatureSettings = "tnum, lnum"),
-    headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = CalcFontFamily, fontFeatureSettings = "tnum, lnum"),
-    titleLarge = BaseTypography.titleLarge.copy(fontFamily = CalcFontFamily, fontWeight = FontWeight.Medium),
-    titleMedium = BaseTypography.titleMedium.copy(fontFamily = CalcFontFamily, fontWeight = FontWeight.Medium),
-    titleSmall = BaseTypography.titleSmall.copy(fontFamily = CalcFontFamily, fontWeight = FontWeight.Medium),
-    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = CalcFontFamily),
-    bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = CalcFontFamily),
-    bodySmall = BaseTypography.bodySmall.copy(fontFamily = CalcFontFamily),
-    labelLarge = BaseTypography.labelLarge.copy(fontFamily = CalcFontFamily, fontWeight = FontWeight.Medium),
-    labelMedium = BaseTypography.labelMedium.copy(fontFamily = CalcFontFamily, fontWeight = FontWeight.Medium),
-    labelSmall = BaseTypography.labelSmall.copy(fontFamily = CalcFontFamily, fontWeight = FontWeight.Medium)
+    displayLarge = BaseTypography.displayLarge.copy(fontFamily = FontFamily.Default, fontFeatureSettings = "tnum, lnum"),
+    displayMedium = BaseTypography.displayMedium.copy(fontFamily = FontFamily.Default, fontFeatureSettings = "tnum, lnum"),
+    displaySmall = BaseTypography.displaySmall.copy(fontFamily = FontFamily.Default, fontFeatureSettings = "tnum, lnum"),
+    headlineLarge = BaseTypography.headlineLarge.copy(fontFamily = FontFamily.Default, fontFeatureSettings = "tnum, lnum"),
+    headlineMedium = BaseTypography.headlineMedium.copy(fontFamily = FontFamily.Default, fontFeatureSettings = "tnum, lnum"),
+    headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = FontFamily.Default, fontFeatureSettings = "tnum, lnum"),
+    titleLarge = BaseTypography.titleLarge.copy(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium),
+    titleMedium = BaseTypography.titleMedium.copy(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium),
+    titleSmall = BaseTypography.titleSmall.copy(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium),
+    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = FontFamily.Default),
+    bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = FontFamily.Default),
+    bodySmall = BaseTypography.bodySmall.copy(fontFamily = FontFamily.Default),
+    labelLarge = BaseTypography.labelLarge.copy(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium),
+    labelMedium = BaseTypography.labelMedium.copy(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium),
+    labelSmall = BaseTypography.labelSmall.copy(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium)
 )
 
 val CalcShapes = Shapes(
@@ -146,12 +100,11 @@ val CalcShapes = Shapes(
 
 @Composable
 fun CalcTheme(
-    expressiveMotion: Boolean = true,
     content: @Composable () -> Unit
 ) {
     MaterialExpressiveTheme(
         colorScheme = CalcDarkColorScheme,
-        motionScheme = if (expressiveMotion) MotionScheme.expressive() else MotionScheme.standard(),
+        motionScheme = MotionScheme.expressive(),
         shapes = CalcShapes,
         typography = CalcTypography,
         content = content

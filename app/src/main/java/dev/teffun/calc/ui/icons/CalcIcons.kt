@@ -7,6 +7,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
+import kotlin.math.cos
+import kotlin.math.sin
 
 object CalcIcons {
     val History: ImageVector by lazy {
@@ -31,33 +33,38 @@ object CalcIcons {
 
     val Settings: ImageVector by lazy {
         strokeIcon("Settings") {
-            // Classic 3-slider tune icon — super legible at 21dp in monochrome M3 Expressive
+            val cx = 12f
+            val cy = 12f
+            val rInner = 6.95f
+            val rOuter = 9.55f
+            val rHole = 3.15f
+            val teeth = 8
+            val step = 360.0 / teeth
+            val flankHalf = 14.5
+            val tipHalf = 8.0
+
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 1.9f,
+                strokeLineWidth = 1.85f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(4f, 6.5f)
-                lineTo(9.5f, 6.5f)
-                moveTo(14.5f, 6.5f)
-                lineTo(20f, 6.5f)
-                moveTo(12f, 4.3f)
-                arcTo(2.2f, 2.2f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12.01f, 4.3f)
-
-                moveTo(4f, 12f)
-                lineTo(6.2f, 12f)
-                moveTo(11.2f, 12f)
-                lineTo(20f, 12f)
-                moveTo(8.7f, 9.8f)
-                arcTo(2.2f, 2.2f, 0f, isMoreThanHalf = true, isPositiveArc = false, 8.71f, 9.8f)
-
-                moveTo(4f, 17.5f)
-                lineTo(13.2f, 17.5f)
-                moveTo(18.2f, 17.5f)
-                lineTo(20f, 17.5f)
-                moveTo(15.7f, 15.3f)
-                arcTo(2.2f, 2.2f, 0f, isMoreThanHalf = true, isPositiveArc = false, 15.71f, 15.3f)
+                for (i in 0 until teeth) {
+                    val centerDeg = -90.0 + i * step
+                    val p0 = polarPoint(cx, cy, rInner, centerDeg - flankHalf)
+                    val p1 = polarPoint(cx, cy, rOuter, centerDeg - tipHalf)
+                    val p2 = polarPoint(cx, cy, rOuter, centerDeg + tipHalf)
+                    val p3 = polarPoint(cx, cy, rInner, centerDeg + flankHalf)
+                    if (i == 0) moveTo(p0.first, p0.second) else lineTo(p0.first, p0.second)
+                    lineTo(p1.first, p1.second)
+                    lineTo(p2.first, p2.second)
+                    lineTo(p3.first, p3.second)
+                }
+                close()
+                moveTo(cx + rHole, cy)
+                arcTo(rHole, rHole, 0f, isMoreThanHalf = true, isPositiveArc = false, cx - rHole, cy)
+                arcTo(rHole, rHole, 0f, isMoreThanHalf = true, isPositiveArc = false, cx + rHole, cy)
+                close()
             }
         }
     }
@@ -203,6 +210,11 @@ object CalcIcons {
                 lineTo(16.5f, 14f)
             }
         }
+    }
+
+    private fun polarPoint(cx: Float, cy: Float, radius: Float, degrees: Double): Pair<Float, Float> {
+        val rad = Math.toRadians(degrees)
+        return (cx + radius * cos(rad).toFloat()) to (cy + radius * sin(rad).toFloat())
     }
 
     private fun strokeIcon(name: String, builder: ImageVector.Builder.() -> Unit): ImageVector =

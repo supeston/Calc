@@ -7,7 +7,6 @@ import dev.teffun.calc.BuildConfig
 import dev.teffun.calc.data.CalcSettings
 import dev.teffun.calc.data.HapticChannel
 import dev.teffun.calc.data.HapticScope
-import dev.teffun.calc.data.HapticStyle
 import dev.teffun.calc.data.HistoryEntry
 import dev.teffun.calc.data.SettingsStore
 import dev.teffun.calc.engine.DecimalSeparator
@@ -17,7 +16,6 @@ import dev.teffun.calc.engine.ExpressionEngine
 import dev.teffun.calc.engine.RawGlyph
 import dev.teffun.calc.engine.RepeatOperation
 import dev.teffun.calc.engine.RoundingOption
-import dev.teffun.calc.haptics.HapticCapabilities
 import dev.teffun.calc.haptics.HapticEngine
 import dev.teffun.calc.update.UpdateChecker
 import dev.teffun.calc.update.UpdateState
@@ -38,16 +36,11 @@ data class CalcUiState(
     val lastRoundedFlag: Boolean = false,
     val commitTick: Int = 0,
     val clearTick: Int = 0,
+    val editTick: Int = 0,
     val operatorSwapTick: Int = 0,
     val settings: CalcSettings = CalcSettings(),
     val history: List<HistoryEntry> = emptyList(),
     val updateState: UpdateState = UpdateState.Idle,
-    val hapticCapabilities: HapticCapabilities = HapticCapabilities(
-        hasVibrator = true,
-        hasAmplitudeControl = true,
-        supportsPrimitives = false,
-        systemTouchFeedbackEnabled = true
-    ),
     val copyNoticeTick: Int = 0
 ) {
     val rawExpression: String
@@ -64,9 +57,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     private val store = SettingsStore(application)
     val haptics = HapticEngine(application)
 
-    private val _state = MutableStateFlow(
-        CalcUiState(hapticCapabilities = haptics.inspectCapabilities())
-    )
+    private val _state = MutableStateFlow(CalcUiState())
     val state: StateFlow<CalcUiState> = _state.asStateFlow()
 
     private var nextTokenId = 1L
@@ -77,8 +68,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             store.settingsFlow.collect { loaded ->
                 _state.update { current ->
-                    val updated = current.copy(settings = loaded)
-                    recompute(updated)
+                    recompute(current.copy(settings = loaded), skipPreview = current.justEvaluated)
                 }
             }
         }
@@ -87,10 +77,6 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(history = entries) }
             }
         }
-    }
-
-    fun refreshHapticCapabilities() {
-        _state.update { it.copy(hapticCapabilities = haptics.inspectCapabilities()) }
     }
 
     fun onDigit(digit: Char) {
@@ -104,7 +90,6 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                 current.tokens
             }
 
-            // Avoid multiple leading zeros like 007 -> 7
             val nextTokens = if (shouldReplaceLeadingZero(base)) {
                 base.dropLast(1) + RawGlyph(nextId(), digit)
             } else if (base.size < MAX_EXPRESSION_LENGTH) {
@@ -118,7 +103,8 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                     tokens = nextTokens,
                     previousExpression = if (current.justEvaluated) null else current.previousExpression,
                     justEvaluated = false,
-                    lastRoundedFlag = false
+                    lastRoundedFlag = false,
+                    editTick = current.editTick + 1
                 )
             )
         }
@@ -147,7 +133,8 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                     tokens = base + added,
                     previousExpression = if (current.justEvaluated) null else current.previousExpression,
                     justEvaluated = false,
-                    lastRoundedFlag = false
+                    lastRoundedFlag = false,
+                    editTick = current.editTick + 1
                 )
             )
         }
@@ -160,7 +147,6 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
             var swapped = false
             val nextTokens = when {
                 base.isEmpty() -> {
-                    // Allow unary minus on empty display
                     if (op == ExpressionEngine.OP_SUB) listOf(RawGlyph(nextId(), op)) else base
                 }
                 base.size == 1 && base[0].ch == ExpressionEngine.OP_SUB -> {
@@ -169,7 +155,6 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                 else -> {
                     val last = base.last()
                     when {
-                        // Allow unary minus right after ×, ÷, or (
                         last.ch == '(' -> {
                             if (op == ExpressionEngine.OP_SUB) base + RawGlyph(nextId(), op) else base
                         }
@@ -183,13 +168,11 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                                 (base[base.size - 2].ch == ExpressionEngine.OP_MUL ||
                                     base[base.size - 2].ch == ExpressionEngine.OP_DIV)
                             ) {
-                                // Replace both trailing op and unary minus (e.g. 5×− -> 5+)
                                 swapped = true
                                 base.dropLast(2) + RawGlyph(base[base.size - 2].id, op)
                             } else if (last.ch == op) {
                                 base
                             } else {
-                                // Preserve glyph ID so Compose morphs operator cleanly in-place
                                 swapped = true
                                 base.dropLast(1) + RawGlyph(last.id, op)
                             }
@@ -210,18 +193,20 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
             recompute(
                 current.copy(
                     tokens = nextTokens,
-                    previousExpression = if (current.justEvaluated) current.previousExpression else current.previousExpression,
                     justEvaluated = false,
                     lastRoundedFlag = false,
-                    operatorSwapTick = if (swapped) current.operatorSwapTick + 1 else current.operatorSwapTick
+                    operatorSwapTick = if (swapped) current.operatorSwapTick + 1 else current.operatorSwapTick,
+                    editTick = current.editTick + 1
                 )
             )
         }
     }
 
-    fun onSmartParen() {
+    fun onParen(paren: Char) {
+        if (paren != '(' && paren != ')') return
         _state.update { current ->
             val base = if (current.justEvaluated) {
+                if (paren == ')') return@update current
                 lastRepeatOp = null
                 lastResultValue = null
                 emptyList()
@@ -229,14 +214,24 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                 current.tokens
             }
             if (base.size >= MAX_EXPRESSION_LENGTH) return@update current
-            val raw = base.joinToString("") { it.ch.toString() }
-            val paren = ExpressionEngine.chooseSmartParen(raw)
+            if (paren == ')') {
+                val raw = base.joinToString("") { it.ch.toString() }
+                val last = base.lastOrNull()?.ch ?: return@update current
+                if (ExpressionEngine.countUnclosedParens(raw) <= 0 ||
+                    ExpressionEngine.isOperator(last) ||
+                    last == '(' ||
+                    last == '.'
+                ) {
+                    return@update current
+                }
+            }
             recompute(
                 current.copy(
                     tokens = base + RawGlyph(nextId(), paren),
                     previousExpression = if (current.justEvaluated) null else current.previousExpression,
                     justEvaluated = false,
-                    lastRoundedFlag = false
+                    lastRoundedFlag = false,
+                    editTick = current.editTick + 1
                 )
             )
         }
@@ -254,7 +249,8 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                 current.copy(
                     tokens = base + RawGlyph(nextId(), '%'),
                     justEvaluated = false,
-                    lastRoundedFlag = false
+                    lastRoundedFlag = false,
+                    editTick = current.editTick + 1
                 )
             )
         }
@@ -264,7 +260,6 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { current ->
             if (current.tokens.isEmpty()) return@update current
             if (current.justEvaluated) {
-                // Stepping back after "=" clears cleanly to avoid mutating rounded display digits unexpectedly
                 lastRepeatOp = null
                 lastResultValue = null
                 return@update recompute(
@@ -273,7 +268,8 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                         previousExpression = null,
                         justEvaluated = false,
                         lastRoundedFlag = false,
-                        clearTick = current.clearTick + 1
+                        clearTick = current.clearTick + 1,
+                        editTick = current.editTick + 1
                     )
                 )
             }
@@ -282,7 +278,8 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
             recompute(
                 current.copy(
                     tokens = current.tokens.dropLast(1),
-                    lastRoundedFlag = false
+                    lastRoundedFlag = false,
+                    editTick = current.editTick + 1
                 )
             )
         }
@@ -292,6 +289,9 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
         lastRepeatOp = null
         lastResultValue = null
         _state.update { current ->
+            if (current.tokens.isEmpty() && current.previousExpression == null && current.previewOutcome is EvalOutcome.Empty) {
+                return@update current
+            }
             recompute(
                 current.copy(
                     tokens = emptyList(),
@@ -299,7 +299,8 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                     previewOutcome = EvalOutcome.Empty,
                     justEvaluated = false,
                     lastRoundedFlag = false,
-                    clearTick = current.clearTick + 1
+                    clearTick = current.clearTick + 1,
+                    editTick = current.editTick + 1
                 )
             )
         }
@@ -309,7 +310,6 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value
         val s = current.settings
 
-        // Repeat equals behavior (5 + 3 = 8, = 11, = 14)
         val repeat = lastRepeatOp
         val prevVal = lastResultValue
         if (current.justEvaluated && repeat != null && prevVal != null) {
@@ -370,7 +370,8 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                 previewOutcome = EvalOutcome.Empty,
                 justEvaluated = true,
                 lastRoundedFlag = outcome.isRounded,
-                commitTick = current.commitTick + 1
+                commitTick = current.commitTick + 1,
+                editTick = current.editTick + 1
             )
             recompute(updated, skipPreview = true)
         }
@@ -390,7 +391,6 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onRestoreHistory(entry: HistoryEntry, useResultOnly: Boolean) {
-        val s = _state.value.settings
         val source = if (useResultOnly) entry.result else entry.expression
         val cleaned = source
             .replace(ExpressionEngine.GROUP_SEPARATOR.toString(), "")
@@ -408,13 +408,11 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                     previousExpression = if (useResultOnly) "${entry.expression} =" else null,
                     justEvaluated = useResultOnly,
                     lastRoundedFlag = useResultOnly && entry.isRounded,
-                    commitTick = current.commitTick + 1
-                )
+                    commitTick = current.commitTick + 1,
+                    editTick = current.editTick + 1
+                ),
+                skipPreview = useResultOnly
             )
-        }
-        // Keep formatting consistent with current settings
-        if (s.decimalSeparator == DecimalSeparator.COMMA) {
-            _state.update { recompute(it) }
         }
     }
 
@@ -434,7 +432,6 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setHapticScope(scope: HapticScope) = updateSetting { it.copy(hapticScope = scope) }
-    fun setHapticStyle(style: HapticStyle) = updateSetting { it.copy(hapticStyle = style) }
     fun setHapticChannel(channel: HapticChannel) = updateSetting { it.copy(hapticChannel = channel) }
     fun setHapticStrength(strength: Float) = updateSetting { it.copy(hapticStrength = strength.coerceIn(0.25f, 1.0f)) }
     fun setBypassTouch(enabled: Boolean) = updateSetting { it.copy(bypassTouchSetting = enabled) }
@@ -443,8 +440,6 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     fun setGrouping(enabled: Boolean) = updateSetting { it.copy(thousandsGrouping = enabled) }
     fun setSwipeToDelete(enabled: Boolean) = updateSetting { it.copy(swipeToDelete = enabled) }
     fun setSaveHistory(enabled: Boolean) = updateSetting { it.copy(saveHistory = enabled) }
-    fun setExpressiveMotion(enabled: Boolean) = updateSetting { it.copy(expressiveMotion = enabled) }
-    fun setShapeFeedback(enabled: Boolean) = updateSetting { it.copy(shapeFeedback = enabled) }
 
     fun checkForUpdates() {
         if (_state.value.updateState is UpdateState.Checking) return

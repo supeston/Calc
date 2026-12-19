@@ -7,13 +7,11 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import dev.teffun.calc.data.CalcSettings
 import dev.teffun.calc.data.HapticChannel
 import dev.teffun.calc.data.HapticScope
-import dev.teffun.calc.data.HapticStyle
 
 enum class HapticRole {
     DIGIT,
@@ -24,13 +22,6 @@ enum class HapticRole {
     CLEAR,
     CONTROL
 }
-
-data class HapticCapabilities(
-    val hasVibrator: Boolean,
-    val hasAmplitudeControl: Boolean,
-    val supportsPrimitives: Boolean,
-    val systemTouchFeedbackEnabled: Boolean
-)
 
 class HapticEngine(private val context: Context) {
     private val vibrator: Vibrator? by lazy {
@@ -43,45 +34,20 @@ class HapticEngine(private val context: Context) {
     }
 
     private val supportsTick: Boolean by lazy { checkPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK) }
-    private val supportsClick: Boolean by lazy { checkPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK) }
-    private val supportsThud: Boolean by lazy { checkPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD) }
-    private val supportsLowTick: Boolean by lazy {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            checkPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
-        } else {
-            false
-        }
-    }
-
-    fun inspectCapabilities(): HapticCapabilities {
-        val vib = vibrator
-        val sysEnabled = runCatching {
-            @Suppress("DEPRECATION")
-            Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 1
-        }.getOrDefault(true)
-        return HapticCapabilities(
-            hasVibrator = vib?.hasVibrator() == true,
-            hasAmplitudeControl = vib?.hasAmplitudeControl() == true,
-            supportsPrimitives = supportsTick || supportsClick || supportsThud || supportsLowTick,
-            systemTouchFeedbackEnabled = sysEnabled
-        )
-    }
 
     fun trigger(view: View?, settings: CalcSettings, role: HapticRole) {
         if (!shouldTrigger(settings.hapticScope, role)) return
         val scaledStrength = strengthForRole(settings.hapticStrength, role)
-        val effectiveStyle = styleForRole(settings.hapticStyle, role)
-        play(view, effectiveStyle, scaledStrength, settings.bypassTouchSetting, settings.hapticChannel)
+        playTick(view, scaledStrength, settings.bypassTouchSetting, settings.hapticChannel)
     }
 
     fun preview(
         view: View?,
-        style: HapticStyle,
         strength: Float,
         bypassTouchSetting: Boolean,
         channel: HapticChannel
     ) {
-        play(view, style, strength.coerceIn(0.25f, 1.0f), bypassTouchSetting, channel)
+        playTick(view, strength.coerceIn(0.25f, 1.0f), bypassTouchSetting, channel)
     }
 
     private fun shouldTrigger(scope: HapticScope, role: HapticRole): Boolean = when (scope) {
@@ -105,42 +71,25 @@ class HapticEngine(private val context: Context) {
         return (clamped * multiplier).coerceIn(0.22f, 1.0f)
     }
 
-    private fun styleForRole(base: HapticStyle, role: HapticRole): HapticStyle = when (role) {
-        HapticRole.EQUALS -> when (base) {
-            HapticStyle.TICK -> HapticStyle.CRISP
-            HapticStyle.CRISP -> HapticStyle.THUMP
-            HapticStyle.THUMP -> HapticStyle.THUMP
-            HapticStyle.DEEP -> HapticStyle.DEEP
-        }
-        HapticRole.CLEAR -> when (base) {
-            HapticStyle.TICK -> HapticStyle.CRISP
-            else -> base
-        }
-        HapticRole.CONTROL -> HapticStyle.TICK
-        else -> base
-    }
-
-    private fun play(
+    private fun playTick(
         view: View?,
-        style: HapticStyle,
         strength: Float,
         bypassTouchSetting: Boolean,
         channel: HapticChannel
     ) {
         if (!bypassTouchSetting || channel == HapticChannel.SYSTEM) {
-            performSystemHaptic(view, style)
+            performSystemTick(view)
             return
         }
 
         val vib = vibrator ?: return
         if (!vib.hasVibrator()) return
 
-        val effect = buildCrispEffect(vib, style, strength)
-        runCatching {
+        val effect = buildTickEffect(vib, strength)
+        try {
             when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
                     if (channel == HapticChannel.AUTO) {
-                        // Matches direct Vibrator.vibrate(effect) pattern used by Telegram clients
                         vib.vibrate(effect)
                     } else {
                         val usage = when (channel) {
@@ -171,49 +120,20 @@ class HapticEngine(private val context: Context) {
                     vib.vibrate(effect, attrs)
                 }
             }
+        } catch (_: RuntimeException) {
         }
     }
 
-    private fun buildCrispEffect(vib: Vibrator, style: HapticStyle, strength: Float): VibrationEffect {
-        // Primary path: single hardware-tuned linear motor primitive (zero buzz, instant brake)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val primitive = when (style) {
-                HapticStyle.TICK -> if (supportsTick) VibrationEffect.Composition.PRIMITIVE_TICK else null
-                HapticStyle.CRISP -> if (supportsClick) VibrationEffect.Composition.PRIMITIVE_CLICK else null
-                HapticStyle.THUMP -> if (supportsThud) VibrationEffect.Composition.PRIMITIVE_THUD
-                    else if (supportsClick) VibrationEffect.Composition.PRIMITIVE_CLICK else null
-                HapticStyle.DEEP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsLowTick) {
-                    VibrationEffect.Composition.PRIMITIVE_LOW_TICK
-                } else if (supportsThud) {
-                    VibrationEffect.Composition.PRIMITIVE_THUD
-                } else {
-                    null
-                }
-            }
-            if (primitive != null) {
-                return VibrationEffect.startComposition()
-                    .addPrimitive(primitive, strength)
-                    .compose()
-            }
+    private fun buildTickEffect(vib: Vibrator, strength: Float): VibrationEffect {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsTick) {
+            return VibrationEffect.startComposition()
+                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, strength)
+                .compose()
         }
-
-        // Secondary path: predefined crisp OS effects (API 29+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val predefined = when (style) {
-                HapticStyle.TICK -> VibrationEffect.EFFECT_TICK
-                HapticStyle.CRISP -> VibrationEffect.EFFECT_CLICK
-                HapticStyle.THUMP, HapticStyle.DEEP -> VibrationEffect.EFFECT_HEAVY_CLICK
-            }
-            return VibrationEffect.createPredefined(predefined)
+            return VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
         }
-
-        // Fallback: ultra-short rigid waveform impulse (3–8 ms, never a buzzy 40–50 ms pulse)
-        val durationMs = when (style) {
-            HapticStyle.TICK -> 2L
-            HapticStyle.CRISP -> 4L
-            HapticStyle.THUMP -> 6L
-            HapticStyle.DEEP -> 8L
-        }
+        val durationMs = 2L
         return if (vib.hasAmplitudeControl()) {
             val amplitude = (strength * 255f).toInt().coerceIn(45, 255)
             VibrationEffect.createWaveform(longArrayOf(durationMs), intArrayOf(amplitude), -1)
@@ -222,21 +142,12 @@ class HapticEngine(private val context: Context) {
         }
     }
 
-    private fun performSystemHaptic(view: View?, style: HapticStyle) {
+    private fun performSystemTick(view: View?) {
         if (view == null) return
-        val constant = when (style) {
-            HapticStyle.TICK -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
-            } else {
-                HapticFeedbackConstants.CLOCK_TICK
-            }
-            HapticStyle.CRISP -> HapticFeedbackConstants.KEYBOARD_TAP
-            HapticStyle.THUMP -> HapticFeedbackConstants.CONFIRM
-            HapticStyle.DEEP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                HapticFeedbackConstants.GESTURE_END
-            } else {
-                HapticFeedbackConstants.CONTEXT_CLICK
-            }
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
         }
         view.performHapticFeedback(constant)
     }

@@ -3,14 +3,9 @@ package dev.teffun.calc.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -34,11 +29,14 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +49,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,31 +61,57 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.teffun.calc.R
 import dev.teffun.calc.engine.DisplayGlyph
 import dev.teffun.calc.engine.DisplayGlyphKind
+import dev.teffun.calc.engine.EvalErrorReason
 import dev.teffun.calc.engine.EvalOutcome
+import dev.teffun.calc.engine.ExpressionEngine
 import dev.teffun.calc.ui.CalcUiState
 import dev.teffun.calc.ui.icons.CalcIcons
-import dev.teffun.calc.ui.theme.CalcFontFamily
 import dev.teffun.calc.ui.theme.CalcPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+// Exact VS Code timings from src/vs/editor/browser/viewParts/viewCursors/viewCursors.css & viewCursors.ts
+private val VsCodeCaretEase = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)
+private val VsCodeExpandEase = CubicBezierEasing(0.42f, 0.0f, 0.58f, 1.0f)
+private val EnterEase = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+private val ExitEase = CubicBezierEasing(0.4f, 0f, 1f, 1f)
+
+private const val VSCODE_CARET_MOVE_MS = 80
+private const val VSCODE_BLINK_DELAY_MS = 500L
+private const val VSCODE_EXPAND_HOLD_MS = 100L
+private const val VSCODE_EXPAND_SWEEP_MS = 300
+
+private data class RenderedGlyph(
+    val glyph: DisplayGlyph,
+    val isExiting: Boolean = false,
+    val startVisible: Boolean = false,
+    val exitByClear: Boolean = false
+)
 
 @Composable
 fun ExpressiveDisplay(
     state: CalcUiState,
     swipeToDelete: Boolean,
-    expressiveMotion: Boolean,
     onHistoryClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onSwipeDelete: () -> Unit,
@@ -94,7 +121,6 @@ fun ExpressiveDisplay(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
-    // Subtle tonal luminance pulse on "=" commit
     val commitGlow = remember { Animatable(0f) }
     val heroScale = remember { Animatable(1f) }
     val heroOffsetY = remember { Animatable(0f) }
@@ -102,45 +128,18 @@ fun ExpressiveDisplay(
         if (state.commitTick == 0) return@LaunchedEffect
         launch {
             commitGlow.snapTo(1f)
-            commitGlow.animateTo(
-                targetValue = 0f,
-                animationSpec = if (expressiveMotion) tween(340) else tween(160)
-            )
+            commitGlow.animateTo(0f, tween(340, easing = EnterEase))
         }
-        if (expressiveMotion) {
-            launch {
-                heroScale.snapTo(0.91f)
-                heroScale.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(stiffness = 620f, dampingRatio = 0.78f)
-                )
-            }
-            launch {
-                heroOffsetY.snapTo(with(density) { 14.dp.toPx() })
-                heroOffsetY.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(stiffness = 620f, dampingRatio = 0.84f)
-                )
-            }
+        launch {
+            heroScale.snapTo(0.93f)
+            heroScale.animateTo(1f, spring(stiffness = 620f, dampingRatio = 0.80f))
+        }
+        launch {
+            heroOffsetY.snapTo(with(density) { 12.dp.toPx() })
+            heroOffsetY.animateTo(0f, spring(stiffness = 620f, dampingRatio = 0.85f))
         }
     }
 
-    // Directional crisp collapse flash on AC / clear
-    val clearShift = remember { Animatable(0f) }
-    val clearFade = remember { Animatable(1f) }
-    LaunchedEffect(state.clearTick) {
-        if (state.clearTick == 0) return@LaunchedEffect
-        launch {
-            clearShift.snapTo(with(density) { -10.dp.toPx() })
-            clearShift.animateTo(0f, spring(stiffness = 780f, dampingRatio = 0.86f))
-        }
-        launch {
-            clearFade.snapTo(0.25f)
-            clearFade.animateTo(1f, tween(150))
-        }
-    }
-
-    // "Copied" transient status pill
     var showCopied by remember { mutableStateOf(false) }
     LaunchedEffect(state.copyNoticeTick) {
         if (state.copyNoticeTick == 0) return@LaunchedEffect
@@ -149,7 +148,6 @@ fun ExpressiveDisplay(
         showCopied = false
     }
 
-    // Swipe-left-to-delete gesture (classic iPhone calculator ergonomics)
     var dragAccum by remember { mutableFloatStateOf(0f) }
     val dragOffset = remember { Animatable(0f) }
     val swipeThresholdPx = with(density) { 46.dp.toPx() }
@@ -160,10 +158,9 @@ fun ExpressiveDisplay(
         commitGlow.value * 0.85f
     )
     val borderBrush = Brush.verticalGradient(
-        listOf(
-            Color.Transparent,
-            CalcPalette.DisplayBorder.copy(alpha = 0.85f + commitGlow.value * 0.15f)
-        )
+        0.0f to Color.Transparent,
+        0.55f to Color.Transparent,
+        1.0f to CalcPalette.DisplayBorder.copy(alpha = 0.85f + commitGlow.value * 0.15f)
     )
 
     val displayShape = RoundedCornerShape(
@@ -197,18 +194,12 @@ fun ExpressiveDisplay(
                             },
                             onDragEnd = {
                                 scope.launch {
-                                    dragOffset.animateTo(
-                                        0f,
-                                        spring(stiffness = 700f, dampingRatio = 0.78f)
-                                    )
+                                    dragOffset.animateTo(0f, spring(stiffness = 700f, dampingRatio = 0.78f))
                                 }
                             },
                             onDragCancel = {
                                 scope.launch {
-                                    dragOffset.animateTo(
-                                        0f,
-                                        spring(stiffness = 700f, dampingRatio = 0.78f)
-                                    )
+                                    dragOffset.animateTo(0f, spring(stiffness = 700f, dampingRatio = 0.78f))
                                 }
                             }
                         )
@@ -221,10 +212,10 @@ fun ExpressiveDisplay(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(horizontal = 20.dp)
                 .padding(top = 10.dp, bottom = 22.dp)
         ) {
-            // Minimal M3 Expressive top bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -241,7 +232,7 @@ fun ExpressiveDisplay(
                 ) {
                     Icon(
                         imageVector = CalcIcons.History,
-                        contentDescription = "History",
+                        contentDescription = stringResource(R.string.cd_history),
                         modifier = Modifier.size(21.dp)
                     )
                 }
@@ -261,10 +252,10 @@ fun ExpressiveDisplay(
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = "Copied",
+                            text = stringResource(R.string.copied_notice),
                             color = CalcPalette.TextPrimary,
                             style = TextStyle(
-                                fontFamily = CalcFontFamily,
+                                fontFamily = FontFamily.Default,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -283,7 +274,7 @@ fun ExpressiveDisplay(
                 ) {
                     Icon(
                         imageVector = CalcIcons.Settings,
-                        contentDescription = "Settings",
+                        contentDescription = stringResource(R.string.cd_settings),
                         modifier = Modifier.size(21.dp)
                     )
                 }
@@ -291,7 +282,6 @@ fun ExpressiveDisplay(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // Previous committed expression line
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -301,13 +291,9 @@ fun ExpressiveDisplay(
                 AnimatedContent(
                     targetState = state.previousExpression,
                     transitionSpec = {
-                        if (expressiveMotion) {
-                            (fadeIn(tween(180)) + slideInVertically(
-                                animationSpec = spring(stiffness = 680f, dampingRatio = 0.85f)
-                            ) { it / 2 }) togetherWith (fadeOut(tween(110)) + slideOutVertically { -it / 3 })
-                        } else {
-                            fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-                        }
+                        (fadeIn(tween(180)) + slideInVertically(
+                            animationSpec = spring(stiffness = 680f, dampingRatio = 0.85f)
+                        ) { it / 2 }) togetherWith (fadeOut(tween(120)) + slideOutVertically { -it / 3 })
                     },
                     label = "prevExpr"
                 ) { prev ->
@@ -319,7 +305,7 @@ fun ExpressiveDisplay(
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.End,
                             style = TextStyle(
-                                fontFamily = CalcFontFamily,
+                                fontFamily = FontFamily.Default,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Normal,
                                 fontFeatureSettings = "tnum, lnum"
@@ -331,7 +317,6 @@ fun ExpressiveDisplay(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Main token-animated expression row (width-aware spring auto-sizing)
             val scrollState = rememberScrollState()
             LaunchedEffect(state.glyphs.size, state.commitTick) {
                 scrollState.animateScrollTo(scrollState.maxValue)
@@ -343,16 +328,63 @@ fun ExpressiveDisplay(
                 null
             }
 
+            val renderedGlyphs = remember {
+                mutableStateListOf<RenderedGlyph>().apply {
+                    addAll(state.glyphs.map { RenderedGlyph(glyph = it, startVisible = true) })
+                }
+            }
+            var lastClearTick by remember { mutableIntStateOf(state.clearTick) }
+            val glyphRightEdges = remember { mutableStateMapOf<Long, Float>() }
+            var rowWidthPx by remember { mutableFloatStateOf(0f) }
+
+            LaunchedEffect(state.glyphs, state.clearTick) {
+                val cleared = state.clearTick != lastClearTick
+                lastClearTick = state.clearTick
+                val liveById = state.glyphs.associateBy { it.id }
+
+                val merged = ArrayList<RenderedGlyph>(renderedGlyphs.size + state.glyphs.size)
+                var liveCursor = 0
+                val existingLiveIds = renderedGlyphs.asSequence().filter { !it.isExiting }.map { it.glyph.id }.toSet()
+
+                for (item in renderedGlyphs) {
+                    val live = liveById[item.glyph.id]
+                    if (live != null) {
+                        while (liveCursor < state.glyphs.size && state.glyphs[liveCursor].id != live.id) {
+                            val incoming = state.glyphs[liveCursor]
+                            if (incoming.id !in existingLiveIds) {
+                                merged.add(RenderedGlyph(glyph = incoming, startVisible = false))
+                            }
+                            liveCursor++
+                        }
+                        merged.add(item.copy(glyph = live, isExiting = false, exitByClear = false))
+                        if (liveCursor < state.glyphs.size && state.glyphs[liveCursor].id == live.id) {
+                            liveCursor++
+                        }
+                    } else {
+                        merged.add(item.copy(isExiting = true, exitByClear = item.exitByClear || cleared))
+                    }
+                }
+                while (liveCursor < state.glyphs.size) {
+                    val incoming = state.glyphs[liveCursor]
+                    if (incoming.id !in existingLiveIds) {
+                        merged.add(RenderedGlyph(glyph = incoming, startVisible = false))
+                    }
+                    liveCursor++
+                }
+
+                renderedGlyphs.clear()
+                renderedGlyphs.addAll(merged)
+            }
+
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(82.dp)
                     .graphicsLayer {
-                        translationX = dragOffset.value + clearShift.value
+                        translationX = dragOffset.value
                         translationY = heroOffsetY.value
                         scaleX = heroScale.value
                         scaleY = heroScale.value
-                        alpha = clearFade.value
                     }
                     .then(
                         if (copyTarget != null) {
@@ -385,138 +417,230 @@ fun ExpressiveDisplay(
                 }
                 val animatedFontSp by animateFloatAsState(
                     targetValue = targetFontSp,
-                    animationSpec = if (expressiveMotion) {
-                        spring(stiffness = 620f, dampingRatio = 0.82f)
-                    } else {
-                        spring(stiffness = 950f, dampingRatio = Spring.DampingRatioNoBouncy)
-                    },
+                    animationSpec = spring(stiffness = 620f, dampingRatio = 0.84f),
                     label = "exprFontSize"
                 )
 
-                if (state.glyphs.isEmpty()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        Text(
-                            text = "0",
-                            color = CalcPalette.TextPrimary.copy(alpha = 0.34f),
-                            style = TextStyle(
-                                fontFamily = CalcFontFamily,
-                                fontSize = animatedFontSp.sp,
-                                fontWeight = FontWeight.Normal,
-                                fontFeatureSettings = "tnum, lnum"
-                            )
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        HairlineCursor(active = true, heightDp = (animatedFontSp * 0.68f).coerceIn(24f, 42f))
-                    }
+                val showPlaceholder = state.glyphs.isEmpty()
+                val placeholderProgress by animateFloatAsState(
+                    targetValue = if (showPlaceholder) 1f else 0f,
+                    animationSpec = tween(
+                        durationMillis = if (showPlaceholder) 160 else 110,
+                        easing = if (showPlaceholder) EnterEase else ExitEase
+                    ),
+                    label = "placeholderProgress"
+                )
+
+                val placeholderShiftPx = with(density) { -10.dp.toPx() }
+                val caretWidthPx = with(density) { 2.5.dp.toPx() }
+                val caretGapPx = with(density) { 4.5.dp.toPx() }
+                val caretEndPadPx = with(density) { 3.dp.toPx() }
+
+                val caretTargetHeightDp = (animatedFontSp * 0.68f).coerceIn(24f, 42f)
+                val caretTargetHeightPx = with(density) { caretTargetHeightDp.dp.toPx() }
+
+                val lastLiveId = state.glyphs.lastOrNull()?.id
+                val lastLiveRightEdge = lastLiveId?.let { glyphRightEdges[it] }
+                val targetOffsetFromRightPx = if (lastLiveId == null || lastLiveRightEdge == null || rowWidthPx <= 0f) {
+                    0f
                 } else {
+                    (rowWidthPx - lastLiveRightEdge - caretGapPx - caretWidthPx - caretEndPadPx).coerceAtLeast(0f)
+                }
+
+                val caretOffsetFromRightAnim = remember { Animatable(0f) }
+                val caretHeightAnim = remember { Animatable(caretTargetHeightPx) }
+                var caretInitialized by remember { mutableStateOf(false) }
+
+                LaunchedEffect(targetOffsetFromRightPx, caretTargetHeightPx) {
+                    if (!caretInitialized) {
+                        caretOffsetFromRightAnim.snapTo(targetOffsetFromRightPx)
+                        caretHeightAnim.snapTo(caretTargetHeightPx)
+                        caretInitialized = true
+                    } else {
+                        launch {
+                            caretOffsetFromRightAnim.animateTo(
+                                targetValue = targetOffsetFromRightPx,
+                                animationSpec = tween(durationMillis = VSCODE_CARET_MOVE_MS, easing = VsCodeCaretEase)
+                            )
+                        }
+                        launch {
+                            caretHeightAnim.animateTo(
+                                targetValue = caretTargetHeightPx,
+                                animationSpec = tween(durationMillis = VSCODE_CARET_MOVE_MS, easing = VsCodeCaretEase)
+                            )
+                        }
+                    }
+                }
+
+                // Always-mounted placeholder "0" so 2 <-> 0 transitions smoothly without unmounting
+                Text(
+                    text = "0",
+                    color = CalcPalette.TextPrimary.copy(alpha = 0.34f * placeholderProgress),
+                    style = TextStyle(
+                        fontFamily = FontFamily.Default,
+                        fontSize = animatedFontSp.sp,
+                        fontWeight = FontWeight.Normal,
+                        fontFeatureSettings = "tnum, lnum"
+                    ),
+                    modifier = Modifier
+                        .padding(end = 10.dp)
+                        .graphicsLayer {
+                            val p = placeholderProgress
+                            alpha = if (p <= 0.005f) 0f else 1f
+                            val s = 0.88f + 0.12f * p
+                            scaleX = s
+                            scaleY = s
+                            translationX = (1f - p) * placeholderShiftPx
+                        }
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(scrollState),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
                     Row(
                         modifier = Modifier
-                            .horizontalScroll(scrollState)
-                            .animateContentSize(
-                                animationSpec = if (expressiveMotion) {
-                                    spring(stiffness = 760f, dampingRatio = 0.86f)
-                                } else {
-                                    spring(stiffness = 1000f, dampingRatio = Spring.DampingRatioNoBouncy)
-                                }
-                            )
-                            .padding(end = 4.dp),
+                            .onGloballyPositioned { coords ->
+                                rowWidthPx = coords.size.width.toFloat()
+                            }
+                            .padding(end = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.End
                     ) {
-                        if (state.justEvaluated && state.lastRoundedFlag) {
-                            RoundedBadge(compact = true)
-                            Spacer(modifier = Modifier.width(10.dp))
-                        }
-
-                        state.glyphs.forEach { glyph ->
-                            key(glyph.id) {
-                                AnimatedDisplayGlyph(
-                                    glyph = glyph,
-                                    fontSizeSp = animatedFontSp,
-                                    isResultMode = state.justEvaluated,
-                                    expressiveMotion = expressiveMotion
-                                )
+                        AnimatedVisibility(
+                            visible = state.justEvaluated && state.lastRoundedFlag,
+                            enter = fadeIn(tween(150)) + scaleIn(
+                                initialScale = 0.84f,
+                                animationSpec = spring(stiffness = 720f, dampingRatio = 0.82f)
+                            ),
+                            exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.86f)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                RoundedBadge(compact = true)
+                                Spacer(modifier = Modifier.width(10.dp))
                             }
                         }
 
-                        if (!state.justEvaluated) {
-                            Spacer(modifier = Modifier.width(5.dp))
-                            HairlineCursor(active = true, heightDp = (animatedFontSp * 0.68f).coerceIn(24f, 42f))
+                        renderedGlyphs.forEach { item ->
+                            key(item.glyph.id) {
+                                AnimatedDisplayGlyph(
+                                    glyph = item.glyph,
+                                    fontSizeSp = animatedFontSp,
+                                    isResultMode = state.justEvaluated,
+                                    isExiting = item.isExiting,
+                                    startVisible = item.startVisible,
+                                    exitByClear = item.exitByClear,
+                                    onPositioned = { right ->
+                                        glyphRightEdges[item.glyph.id] = right
+                                    },
+                                    onExitComplete = { id ->
+                                        glyphRightEdges.remove(id)
+                                        renderedGlyphs.removeAll { it.glyph.id == id && it.isExiting }
+                                    }
+                                )
+                            }
                         }
                     }
+
+                    VsCodeCaret(
+                        active = !state.justEvaluated,
+                        resetKey = state.editTick,
+                        heightPx = caretHeightAnim.value,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 3.dp)
+                            .graphicsLayer {
+                                translationX = -caretOffsetFromRightAnim.value
+                            }
+                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Live preview result / error line
+            val previewClickTarget = (state.previewOutcome as? EvalOutcome.Value)?.formatted
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(42.dp)
                     .then(
-                        if (state.previewOutcome is EvalOutcome.Value) {
+                        if (previewClickTarget != null) {
                             Modifier.clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
-                            ) { onCopyResult(state.previewOutcome.formatted) }
+                            ) { onCopyResult(previewClickTarget) }
                         } else {
                             Modifier
                         }
                     ),
                 contentAlignment = Alignment.CenterEnd
             ) {
-                when (val outcome = state.previewOutcome) {
-                    EvalOutcome.Empty -> Unit
-                    is EvalOutcome.Error -> {
-                        AnimatedContent(
-                            targetState = outcome.message,
-                            transitionSpec = {
-                                (fadeIn(tween(150)) + slideInHorizontally { it / 8 }) togetherWith fadeOut(tween(90))
-                            },
-                            label = "errorMsg"
-                        ) { msg ->
-                            Text(
-                                text = msg,
-                                color = CalcPalette.ErrorSoft,
-                                style = TextStyle(
-                                    fontFamily = CalcFontFamily,
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                maxLines = 1
-                            )
+                val previewMode = when (state.previewOutcome) {
+                    EvalOutcome.Empty -> 0
+                    is EvalOutcome.Value -> 1
+                    is EvalOutcome.Error -> 2
+                }
+                AnimatedContent(
+                    targetState = previewMode,
+                    transitionSpec = {
+                        (fadeIn(tween(150, easing = EnterEase)) + slideInVertically(
+                            animationSpec = tween(170, easing = EnterEase)
+                        ) { (it * 0.25f).roundToInt() }) togetherWith
+                            (fadeOut(tween(110, easing = ExitEase)) + slideOutVertically(
+                                animationSpec = tween(110, easing = ExitEase)
+                            ) { -(it * 0.18f).roundToInt() })
+                    },
+                    label = "previewMode"
+                ) { mode ->
+                    when (mode) {
+                        2 -> {
+                            val err = state.previewOutcome as? EvalOutcome.Error
+                            if (err != null) {
+                                Text(
+                                    text = errorMessage(err.reason),
+                                    color = CalcPalette.ErrorSoft,
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.Default,
+                                        fontSize = 19.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                    }
-                    is EvalOutcome.Value -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            AnimatedVisibility(
-                                visible = outcome.isRounded,
-                                enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.85f),
-                                exit = fadeOut(tween(90))
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    RoundedBadge(compact = false)
-                                    Spacer(modifier = Modifier.width(6.dp))
+                        1 -> {
+                            val valueOutcome = state.previewOutcome as? EvalOutcome.Value
+                            if (valueOutcome != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    AnimatedVisibility(
+                                        visible = valueOutcome.isRounded,
+                                        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.85f),
+                                        exit = fadeOut(tween(90))
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            RoundedBadge(compact = false)
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                        }
+                                    }
+                                    SlotRollingNumber(
+                                        text = valueOutcome.formatted,
+                                        color = CalcPalette.TextSecondary,
+                                        fontSizeSp = when {
+                                            valueOutcome.formatted.length <= 12 -> 30f
+                                            valueOutcome.formatted.length <= 16 -> 25f
+                                            else -> 21f
+                                        }
+                                    )
                                 }
                             }
-                            SlotRollingNumber(
-                                text = outcome.formatted,
-                                color = CalcPalette.TextSecondary,
-                                fontSizeSp = when {
-                                    outcome.formatted.length <= 12 -> 30f
-                                    outcome.formatted.length <= 16 -> 25f
-                                    else -> 21f
-                                },
-                                expressiveMotion = expressiveMotion
-                            )
                         }
+                        else -> Spacer(modifier = Modifier.height(1.dp))
                     }
                 }
             }
@@ -525,21 +649,40 @@ fun ExpressiveDisplay(
 }
 
 @Composable
+private fun errorMessage(reason: EvalErrorReason): String = stringResource(
+    when (reason) {
+        EvalErrorReason.INVALID_EXPRESSION -> R.string.error_invalid_expression
+        EvalErrorReason.DIVIDE_BY_ZERO -> R.string.error_divide_by_zero
+        EvalErrorReason.TOO_LARGE -> R.string.error_too_large
+        EvalErrorReason.INVALID_OPERATION -> R.string.error_invalid_operation
+    }
+)
+
+@Composable
 private fun AnimatedDisplayGlyph(
     glyph: DisplayGlyph,
     fontSizeSp: Float,
     isResultMode: Boolean,
-    expressiveMotion: Boolean
+    isExiting: Boolean,
+    startVisible: Boolean,
+    exitByClear: Boolean,
+    onPositioned: (Float) -> Unit,
+    onExitComplete: (Long) -> Unit
 ) {
-    val entered = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        if (expressiveMotion) {
-            entered.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(stiffness = 860f, dampingRatio = 0.82f)
+    val progress = remember { Animatable(if (startVisible) 1f else 0f) }
+
+    LaunchedEffect(isExiting) {
+        if (isExiting) {
+            progress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = if (exitByClear) 150 else 130, easing = ExitEase)
             )
-        } else {
-            entered.snapTo(1f)
+            onExitComplete(glyph.id)
+        } else if (progress.value < 1f) {
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 135, easing = EnterEase)
+            )
         }
     }
 
@@ -551,27 +694,34 @@ private fun AnimatedDisplayGlyph(
         isParenOrPercent -> CalcPalette.TextSecondary.copy(alpha = 0.88f)
         else -> CalcPalette.TextPrimary
     }
-
-    val paddingH = when {
-        isOp -> 4.dp
-        glyph.kind == DisplayGlyphKind.GROUP_SPACE -> 0.dp
-        else -> 0.dp
-    }
-
+    val paddingH = if (isOp) 4.dp else 0.dp
     val density = LocalDensity.current
-    val slidePx = with(density) { 8.dp.toPx() }
+    val slidePx = with(density) { (if (exitByClear && isExiting) -8.dp else 8.dp).toPx() }
 
     Box(
         modifier = Modifier
-            .padding(horizontal = paddingH)
+            .onGloballyPositioned { coords ->
+                if (!isExiting) {
+                    onPositioned(coords.boundsInParent().right)
+                }
+            }
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                val p = progress.value.coerceIn(0f, 1f)
+                val w = (placeable.width * p).roundToInt()
+                layout(w, placeable.height) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
             .graphicsLayer {
-                val p = entered.value
-                alpha = p.coerceIn(0f, 1f)
-                val s = 0.88f + 0.12f * p
+                val p = progress.value.coerceIn(0f, 1f)
+                alpha = p
+                val s = 0.86f + 0.14f * p
                 scaleX = s
                 scaleY = s
                 translationX = (1f - p) * slidePx
             }
+            .padding(horizontal = paddingH)
     ) {
         if (glyph.kind == DisplayGlyphKind.GROUP_SPACE) {
             Spacer(modifier = Modifier.width((fontSizeSp * 0.14f).dp))
@@ -579,15 +729,11 @@ private fun AnimatedDisplayGlyph(
             AnimatedContent(
                 targetState = glyph.char,
                 transitionSpec = {
-                    val enter = if (expressiveMotion) {
-                        fadeIn(tween(110)) + scaleIn(
-                            initialScale = 0.78f,
-                            animationSpec = spring(stiffness = 820f, dampingRatio = 0.72f)
-                        )
-                    } else {
-                        fadeIn(tween(80))
-                    }
-                    val exit = fadeOut(tween(70)) + scaleOut(targetScale = 0.82f)
+                    val enter = fadeIn(tween(110)) + scaleIn(
+                        initialScale = 0.78f,
+                        animationSpec = spring(stiffness = 820f, dampingRatio = 0.74f)
+                    )
+                    val exit = fadeOut(tween(75)) + scaleOut(targetScale = 0.82f)
                     (enter togetherWith exit).using(SizeTransform(clip = false))
                 },
                 label = "opMorph"
@@ -596,7 +742,7 @@ private fun AnimatedDisplayGlyph(
                     text = ch.toString(),
                     color = textColor,
                     style = TextStyle(
-                        fontFamily = CalcFontFamily,
+                        fontFamily = FontFamily.Default,
                         fontSize = (fontSizeSp * 0.90f).sp,
                         fontWeight = FontWeight.Medium,
                         fontFeatureSettings = "tnum, lnum"
@@ -614,7 +760,7 @@ private fun AnimatedDisplayGlyph(
                 text = glyph.char.toString(),
                 color = textColor,
                 style = TextStyle(
-                    fontFamily = CalcFontFamily,
+                    fontFamily = FontFamily.Default,
                     fontSize = if (isParenOrPercent) (fontSizeSp * 0.90f).sp else fontSizeSp.sp,
                     fontWeight = weight,
                     fontFeatureSettings = "tnum, lnum"
@@ -629,8 +775,7 @@ private fun AnimatedDisplayGlyph(
 private fun SlotRollingNumber(
     text: String,
     color: Color,
-    fontSizeSp: Float,
-    expressiveMotion: Boolean
+    fontSizeSp: Float
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -638,31 +783,26 @@ private fun SlotRollingNumber(
     ) {
         val chars = text.toList()
         chars.forEachIndexed { index, ch ->
-            // Anchor keys from the right end so place-values (ones, tens, hundreds) stay steady!
             val rightSlotKey = chars.size - 1 - index
             key(rightSlotKey) {
                 AnimatedContent(
                     targetState = ch,
                     transitionSpec = {
-                        if (expressiveMotion) {
-                            (fadeIn(tween(115)) + slideInVertically(
-                                animationSpec = spring(stiffness = 850f, dampingRatio = 0.86f)
-                            ) { (it * 0.22f).toInt() }) togetherWith
-                                (fadeOut(tween(80)) + slideOutVertically { -(it * 0.18f).toInt() })
-                        } else {
-                            fadeIn(tween(75)) togetherWith fadeOut(tween(60))
-                        }
+                        (fadeIn(tween(115)) + slideInVertically(
+                            animationSpec = spring(stiffness = 850f, dampingRatio = 0.86f)
+                        ) { (it * 0.22f).toInt() }) togetherWith
+                            (fadeOut(tween(80)) + slideOutVertically { -(it * 0.18f).toInt() })
                     },
                     label = "slotDigit"
                 ) { displayChar ->
-                    if (displayChar == dev.teffun.calc.engine.ExpressionEngine.GROUP_SEPARATOR) {
+                    if (displayChar == ExpressionEngine.GROUP_SEPARATOR) {
                         Spacer(modifier = Modifier.width((fontSizeSp * 0.18f).dp))
                     } else {
                         Text(
                             text = displayChar.toString(),
                             color = color,
                             style = TextStyle(
-                                fontFamily = CalcFontFamily,
+                                fontFamily = FontFamily.Default,
                                 fontSize = fontSizeSp.sp,
                                 fontWeight = FontWeight.Normal,
                                 fontFeatureSettings = "tnum, lnum"
@@ -689,7 +829,7 @@ private fun RoundedBadge(compact: Boolean) {
             text = "≈",
             color = CalcPalette.TextSecondary,
             style = TextStyle(
-                fontFamily = CalcFontFamily,
+                fontFamily = FontFamily.Default,
                 fontSize = if (compact) 20.sp else 15.sp,
                 fontWeight = FontWeight.Medium
             )
@@ -697,24 +837,54 @@ private fun RoundedBadge(compact: Boolean) {
     }
 }
 
+/**
+ * Port of VS Code's `editor.cursorBlinking: "expand"` + rounded line caret:
+ * - Solid at scaleY=1 immediately after any edit/caret reset
+ * - 500ms idle wait (ViewCursors.BLINK_INTERVAL)
+ * - Alternating 0.5s ease-in-out keyframes: 0%-20% scaleY(1), 80%-100% scaleY(0)
+ */
 @Composable
-private fun HairlineCursor(active: Boolean, heightDp: Float = 38f) {
-    if (!active) return
-    val transition = rememberInfiniteTransition(label = "cursor")
-    val alpha by transition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 0.14f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 680),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "cursorAlpha"
-    )
+private fun VsCodeCaret(
+    active: Boolean,
+    resetKey: Int,
+    heightPx: Float,
+    modifier: Modifier = Modifier
+) {
+    val scaleY = remember { Animatable(if (active) 1f else 0f) }
+
+    LaunchedEffect(active, resetKey) {
+        if (!active) {
+            scaleY.animateTo(0f, tween(durationMillis = 150, easing = VsCodeExpandEase))
+            return@LaunchedEffect
+        }
+        scaleY.snapTo(1f)
+        delay(VSCODE_BLINK_DELAY_MS)
+        while (true) {
+            delay(VSCODE_EXPAND_HOLD_MS)
+            scaleY.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = VSCODE_EXPAND_SWEEP_MS, easing = VsCodeExpandEase)
+            )
+            delay(VSCODE_EXPAND_HOLD_MS * 2)
+            scaleY.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = VSCODE_EXPAND_SWEEP_MS, easing = VsCodeExpandEase)
+            )
+            delay(VSCODE_EXPAND_HOLD_MS)
+        }
+    }
+
+    val heightDp = with(LocalDensity.current) { heightPx.coerceAtLeast(0f).toDp() }
+
     Box(
-        modifier = Modifier
+        modifier = modifier
             .width(2.5.dp)
-            .height(heightDp.dp)
+            .height(heightDp)
+            .graphicsLayer {
+                this.scaleY = scaleY.value
+                transformOrigin = TransformOrigin(0.5f, 0.5f)
+            }
             .clip(CircleShape)
-            .background(CalcPalette.KeyEquals.copy(alpha = alpha))
+            .background(CalcPalette.KeyEquals)
     )
 }

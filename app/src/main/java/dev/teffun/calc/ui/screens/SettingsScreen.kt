@@ -1,9 +1,9 @@
 package dev.teffun.calc.ui.screens
 
 import android.content.Intent
-import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -11,21 +11,25 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -36,11 +40,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialShapes
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -50,12 +51,13 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,44 +66,55 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.core.net.toUri
 import dev.teffun.calc.BuildConfig
+import dev.teffun.calc.R
 import dev.teffun.calc.data.CalcSettings
 import dev.teffun.calc.data.HapticChannel
 import dev.teffun.calc.data.HapticScope
-import dev.teffun.calc.data.HapticStyle
 import dev.teffun.calc.engine.DecimalSeparator
 import dev.teffun.calc.engine.RoundingOption
-import dev.teffun.calc.haptics.HapticCapabilities
 import dev.teffun.calc.haptics.HapticEngine
 import dev.teffun.calc.haptics.HapticRole
 import dev.teffun.calc.ui.icons.CalcIcons
-import dev.teffun.calc.ui.theme.CalcFontFamily
 import dev.teffun.calc.ui.theme.CalcPalette
 import dev.teffun.calc.update.GITHUB_REPO_URL
+import dev.teffun.calc.update.UpdateErrorReason
 import dev.teffun.calc.update.UpdateState
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val GroupOuterRadius = 24.dp
 private val GroupInnerRadius = 6.dp
 private val GroupGap = 2.dp
 
+private val CollapsedHeaderHeight = 64.dp
+private val ExpandedHeaderExtraHeight = 68.dp
+private val ExpandedHeaderHeight = CollapsedHeaderHeight + ExpandedHeaderExtraHeight
+private val TitleHorizontalEase = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
 @Composable
 fun SettingsScreen(
     settings: CalcSettings,
-    capabilities: HapticCapabilities,
     updateState: UpdateState,
     haptics: HapticEngine,
     onBack: () -> Unit,
     onHapticScopeChange: (HapticScope) -> Unit,
-    onHapticStyleChange: (HapticStyle) -> Unit,
     onHapticChannelChange: (HapticChannel) -> Unit,
     onHapticStrengthChange: (Float) -> Unit,
     onBypassTouchChange: (Boolean) -> Unit,
@@ -110,94 +123,66 @@ fun SettingsScreen(
     onGroupingChange: (Boolean) -> Unit,
     onSwipeToDeleteChange: (Boolean) -> Unit,
     onSaveHistoryChange: (Boolean) -> Unit,
-    onExpressiveMotionChange: (Boolean) -> Unit,
-    onShapeFeedbackChange: (Boolean) -> Unit,
     onCheckUpdates: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val density = LocalDensity.current
+
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val collapseRangePx = with(density) { ExpandedHeaderExtraHeight.toPx() }
+
+    val collapseFraction by remember(collapseRangePx) {
+        derivedStateOf {
+            when {
+                collapseRangePx <= 0f -> 0f
+                listState.firstVisibleItemIndex > 0 -> 1f
+                else -> (listState.firstVisibleItemScrollOffset / collapseRangePx).coerceIn(0f, 1f)
+            }
+        }
+    }
 
     val openUrl: (String) -> Unit = { url ->
-        runCatching {
+        try {
             val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+        } catch (_: Exception) {
         }
     }
 
-    Scaffold(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .nestedScroll(scrollBehavior.nestedScrollConnection),
-        containerColor = CalcPalette.Background,
-        contentColor = CalcPalette.TextPrimary,
-        topBar = {
-            MediumTopAppBar(
-                title = {
-                    Text(
-                        text = "Settings",
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontFamily = CalcFontFamily,
-                            fontWeight = FontWeight.Medium
-                        )
-                    )
-                },
-                navigationIcon = {
-                    FilledTonalIconButton(
-                        onClick = {
-                            haptics.trigger(view, settings, HapticRole.CONTROL)
-                            onBack()
-                        },
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = CalcPalette.CardContainerHigh,
-                            contentColor = CalcPalette.TextPrimary
-                        ),
-                        modifier = Modifier
-                            .padding(start = 8.dp)
-                            .size(42.dp)
-                    ) {
-                        Icon(
-                            imageVector = CalcIcons.Back,
-                            contentDescription = "Back",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = CalcPalette.Background,
-                    scrolledContainerColor = CalcPalette.DisplaySurface,
-                    titleContentColor = CalcPalette.TextPrimary
-                ),
-                scrollBehavior = scrollBehavior
-            )
-        }
-    ) { innerPadding ->
+            .background(CalcPalette.Background)
+    ) {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = statusBarTop + ExpandedHeaderHeight + 8.dp,
+                bottom = navBarBottom + 20.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Section 1: Haptics
             item(key = "sec_haptics") {
                 Column(verticalArrangement = Arrangement.spacedBy(GroupGap)) {
-                    SectionLabel("Haptics")
+                    SectionLabel(stringResource(R.string.section_haptics))
 
-                    // Trigger scope
-                    GroupCard(shape = groupShape(0, 5)) {
+                    GroupCard(shape = groupShape(0, 3)) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             CardHeader(
-                                title = "Feedback trigger",
-                                subtitle = "Choose which keys produce a tap"
+                                title = stringResource(R.string.haptic_scope_title),
+                                subtitle = stringResource(R.string.haptic_scope_subtitle)
                             )
                             ConnectedOptionRow(
-                                options = HapticScope.entries.map { it.label },
+                                options = HapticScope.entries.map { hapticScopeLabel(it) },
                                 selectedIndex = HapticScope.entries.indexOf(settings.hapticScope),
                                 onSelect = { idx ->
                                     val chosen = HapticScope.entries[idx]
@@ -205,7 +190,6 @@ fun SettingsScreen(
                                     if (chosen != HapticScope.OFF) {
                                         haptics.preview(
                                             view,
-                                            settings.hapticStyle,
                                             settings.hapticStrength,
                                             settings.bypassTouchSetting,
                                             settings.hapticChannel
@@ -216,40 +200,13 @@ fun SettingsScreen(
                         }
                     }
 
-                    // Tap character
-                    GroupCard(shape = groupShape(1, 5)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            CardHeader(
-                                title = "Tap character",
-                                subtitle = "Single short linear-motor impulse, no buzz"
-                            )
-                            ConnectedOptionRow(
-                                options = HapticStyle.entries.map { it.label },
-                                selectedIndex = HapticStyle.entries.indexOf(settings.hapticStyle),
-                                onSelect = { idx ->
-                                    val style = HapticStyle.entries[idx]
-                                    onHapticStyleChange(style)
-                                    haptics.preview(
-                                        view,
-                                        style,
-                                        settings.hapticStrength,
-                                        settings.bypassTouchSetting,
-                                        settings.hapticChannel
-                                    )
-                                }
-                            )
-                        }
-                    }
-
-                    // Strength slider (M3 1.5.0 stateful Slider)
-                    GroupCard(shape = groupShape(2, 5)) {
+                    GroupCard(shape = groupShape(1, 3)) {
                         HapticStrengthCard(
                             strength = settings.hapticStrength,
-                            onChange = { next -> onHapticStrengthChange(next) },
+                            onChange = onHapticStrengthChange,
                             onPreview = { valNow ->
                                 haptics.preview(
                                     view,
-                                    settings.hapticStyle,
                                     valNow,
                                     settings.bypassTouchSetting,
                                     settings.hapticChannel
@@ -258,8 +215,7 @@ fun SettingsScreen(
                         )
                     }
 
-                    // Direct Vibrator bypass (OriginOS / touch-vibration-off case)
-                    GroupCard(shape = groupShape(3, 5)) {
+                    GroupCard(shape = groupShape(2, 3)) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -268,19 +224,19 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                     Text(
-                                        text = "Bypass touch-vibration off",
+                                        text = stringResource(R.string.bypass_touch_title),
                                         color = CalcPalette.TextPrimary,
                                         style = TextStyle(
-                                            fontFamily = CalcFontFamily,
+                                            fontFamily = FontFamily.Default,
                                             fontSize = 15.5.sp,
                                             fontWeight = FontWeight.Medium
                                         )
                                     )
                                     Text(
-                                        text = "Uses direct Vibrator API so taps fire even when system touch feedback is disabled",
+                                        text = stringResource(R.string.bypass_touch_subtitle),
                                         color = CalcPalette.TextSecondary,
                                         style = TextStyle(
-                                            fontFamily = CalcFontFamily,
+                                            fontFamily = FontFamily.Default,
                                             fontSize = 12.5.sp,
                                             lineHeight = 17.sp
                                         )
@@ -292,7 +248,6 @@ fun SettingsScreen(
                                         onBypassTouchChange(enabled)
                                         haptics.preview(
                                             view,
-                                            settings.hapticStyle,
                                             settings.hapticStrength,
                                             enabled,
                                             settings.hapticChannel
@@ -315,23 +270,22 @@ fun SettingsScreen(
                                 val selectedIdx = directChannels.indexOf(settings.hapticChannel).coerceAtLeast(0)
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        text = "Vibration channel",
+                                        text = stringResource(R.string.haptic_channel_label),
                                         color = CalcPalette.TextMuted,
                                         style = TextStyle(
-                                            fontFamily = CalcFontFamily,
+                                            fontFamily = FontFamily.Default,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium
                                         )
                                     )
                                     ConnectedOptionRow(
-                                        options = directChannels.map { it.label },
+                                        options = directChannels.map { hapticChannelLabel(it) },
                                         selectedIndex = selectedIdx,
                                         onSelect = { idx ->
                                             val ch = directChannels[idx]
                                             onHapticChannelChange(ch)
                                             haptics.preview(
                                                 view,
-                                                settings.hapticStyle,
                                                 settings.hapticStrength,
                                                 true,
                                                 ch
@@ -339,10 +293,10 @@ fun SettingsScreen(
                                         }
                                     )
                                     Text(
-                                        text = directChannels[selectedIdx].caption,
+                                        text = hapticChannelCaption(directChannels[selectedIdx]),
                                         color = CalcPalette.TextMuted,
                                         style = TextStyle(
-                                            fontFamily = CalcFontFamily,
+                                            fontFamily = FontFamily.Default,
                                             fontSize = 12.sp
                                         )
                                     )
@@ -350,81 +304,21 @@ fun SettingsScreen(
                             }
                         }
                     }
-
-                    // Test tap + live hardware info
-                    GroupCard(shape = groupShape(4, 5)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = hardwareStatusTitle(capabilities),
-                                    color = CalcPalette.TextPrimary,
-                                    style = TextStyle(
-                                        fontFamily = CalcFontFamily,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                )
-                                Text(
-                                    text = if (capabilities.systemTouchFeedbackEnabled) {
-                                        "System touch vibration is on"
-                                    } else {
-                                        "System touch vibration is off — bypass active"
-                                    },
-                                    color = CalcPalette.TextMuted,
-                                    style = TextStyle(
-                                        fontFamily = CalcFontFamily,
-                                        fontSize = 12.sp
-                                    )
-                                )
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    haptics.preview(
-                                        view,
-                                        settings.hapticStyle,
-                                        settings.hapticStrength,
-                                        settings.bypassTouchSetting,
-                                        settings.hapticChannel
-                                    )
-                                },
-                                shape = CircleShape,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = CalcPalette.KeyOperator,
-                                    contentColor = CalcPalette.TextPrimary
-                                ),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-                            ) {
-                                Text(
-                                    text = "Test tap",
-                                    style = TextStyle(
-                                        fontFamily = CalcFontFamily,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                )
-                            }
-                        }
-                    }
                 }
             }
 
-            // Section 2: Calculation & Display
             item(key = "sec_calc") {
                 Column(verticalArrangement = Arrangement.spacedBy(GroupGap)) {
-                    SectionLabel("Display & math")
+                    SectionLabel(stringResource(R.string.section_display))
 
                     GroupCard(shape = groupShape(0, 5)) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             CardHeader(
-                                title = "Decimal separator",
-                                subtitle = "Used on the keypad, expression, and results"
+                                title = stringResource(R.string.decimal_separator_title),
+                                subtitle = stringResource(R.string.decimal_separator_subtitle)
                             )
                             ConnectedOptionRow(
-                                options = DecimalSeparator.entries.map { it.label },
+                                options = DecimalSeparator.entries.map { decimalSeparatorLabel(it) },
                                 selectedIndex = DecimalSeparator.entries.indexOf(settings.decimalSeparator),
                                 onSelect = { idx ->
                                     haptics.trigger(view, settings, HapticRole.CONTROL)
@@ -437,11 +331,11 @@ fun SettingsScreen(
                     GroupCard(shape = groupShape(1, 5)) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             CardHeader(
-                                title = "Rounding",
-                                subtitle = "Smart cleans repeating artifacts and marks approximations with ≈"
+                                title = stringResource(R.string.rounding_title),
+                                subtitle = stringResource(R.string.rounding_subtitle)
                             )
                             ConnectedOptionRow(
-                                options = RoundingOption.entries.map { it.shortLabel },
+                                options = RoundingOption.entries.map { roundingShortLabel(it) },
                                 selectedIndex = RoundingOption.entries.indexOf(settings.roundingOption),
                                 onSelect = { idx ->
                                     haptics.trigger(view, settings, HapticRole.CONTROL)
@@ -454,8 +348,8 @@ fun SettingsScreen(
                     SegmentedToggleRow(
                         index = 2,
                         count = 5,
-                        title = "Thousands grouping",
-                        subtitle = "Format 1000000 as 1\u202F000\u202F000",
+                        title = stringResource(R.string.grouping_title),
+                        subtitle = stringResource(R.string.grouping_subtitle),
                         checked = settings.thousandsGrouping,
                         onCheckedChange = {
                             haptics.trigger(view, settings, HapticRole.CONTROL)
@@ -466,8 +360,8 @@ fun SettingsScreen(
                     SegmentedToggleRow(
                         index = 3,
                         count = 5,
-                        title = "Swipe display to delete",
-                        subtitle = "Swipe left across the expression to backspace",
+                        title = stringResource(R.string.swipe_delete_title),
+                        subtitle = stringResource(R.string.swipe_delete_subtitle),
                         checked = settings.swipeToDelete,
                         onCheckedChange = {
                             haptics.trigger(view, settings, HapticRole.CONTROL)
@@ -478,8 +372,8 @@ fun SettingsScreen(
                     SegmentedToggleRow(
                         index = 4,
                         count = 5,
-                        title = "Save history",
-                        subtitle = "Keep past calculations on device",
+                        title = stringResource(R.string.save_history_title),
+                        subtitle = stringResource(R.string.save_history_subtitle),
                         checked = settings.saveHistory,
                         onCheckedChange = {
                             haptics.trigger(view, settings, HapticRole.CONTROL)
@@ -489,41 +383,9 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 3: Motion
-            item(key = "sec_motion") {
-                Column(verticalArrangement = Arrangement.spacedBy(GroupGap)) {
-                    SectionLabel("Motion")
-
-                    SegmentedToggleRow(
-                        index = 0,
-                        count = 2,
-                        title = "Expressive motion",
-                        subtitle = "Spring physics for display transitions and navigation",
-                        checked = settings.expressiveMotion,
-                        onCheckedChange = {
-                            haptics.trigger(view, settings, HapticRole.CONTROL)
-                            onExpressiveMotionChange(it)
-                        }
-                    )
-
-                    SegmentedToggleRow(
-                        index = 1,
-                        count = 2,
-                        title = "Keypad shape morph",
-                        subtitle = "Compress key corner radii on touch",
-                        checked = settings.shapeFeedback,
-                        onCheckedChange = {
-                            haptics.trigger(view, settings, HapticRole.CONTROL)
-                            onShapeFeedbackChange(it)
-                        }
-                    )
-                }
-            }
-
-            // Section 4: About & Updates (bottom info section)
             item(key = "sec_about") {
                 Column(verticalArrangement = Arrangement.spacedBy(GroupGap)) {
-                    SectionLabel("About")
+                    SectionLabel(stringResource(R.string.section_about))
 
                     Surface(
                         shape = RoundedCornerShape(GroupOuterRadius),
@@ -552,7 +414,7 @@ fun SettingsScreen(
                                         text = "=",
                                         color = CalcPalette.KeyEqualsInk,
                                         style = TextStyle(
-                                            fontFamily = CalcFontFamily,
+                                            fontFamily = FontFamily.Default,
                                             fontSize = 26.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -561,19 +423,19 @@ fun SettingsScreen(
 
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Calc",
+                                        text = stringResource(R.string.app_name),
                                         color = CalcPalette.TextPrimary,
                                         style = TextStyle(
-                                            fontFamily = CalcFontFamily,
+                                            fontFamily = FontFamily.Default,
                                             fontSize = 20.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     )
                                     Text(
-                                        text = "Developer: teffun · v${BuildConfig.VERSION_NAME}",
+                                        text = stringResource(R.string.about_dev_version, BuildConfig.VERSION_NAME),
                                         color = CalcPalette.TextSecondary,
                                         style = TextStyle(
-                                            fontFamily = CalcFontFamily,
+                                            fontFamily = FontFamily.Default,
                                             fontSize = 13.5.sp,
                                             fontFeatureSettings = "tnum, lnum"
                                         )
@@ -594,7 +456,7 @@ fun SettingsScreen(
                                 ) {
                                     Icon(
                                         imageVector = CalcIcons.ArrowOut,
-                                        contentDescription = "Open GitHub repository",
+                                        contentDescription = stringResource(R.string.cd_open_github),
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -622,10 +484,112 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
 
-            item(key = "footer_spacer") {
-                Spacer(modifier = Modifier.height(12.dp))
-            }
+        // Single-object collapsing header: one Text("Настройки") translating & scaling continuously
+        SingleObjectCollapsingHeader(
+            title = stringResource(R.string.settings_title),
+            collapseFraction = collapseFraction,
+            statusBarTopPx = with(density) { statusBarTop.toPx() },
+            onBack = {
+                haptics.trigger(view, settings, HapticRole.CONTROL)
+                onBack()
+            },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .zIndex(1f)
+        )
+    }
+}
+
+@Composable
+private fun SingleObjectCollapsingHeader(
+    title: String,
+    collapseFraction: Float,
+    statusBarTopPx: Float,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val collapsedPx = with(density) { CollapsedHeaderHeight.toPx() }
+    val expandedExtraPx = with(density) { ExpandedHeaderExtraHeight.toPx() }
+    val expandedHeightPx = collapsedPx + expandedExtraPx
+    val currentHeightPx = expandedHeightPx - expandedExtraPx * collapseFraction
+    val currentHeightDp = with(density) { (statusBarTopPx + currentHeightPx).toDp() }
+
+    val bgColor = lerp(CalcPalette.Background, CalcPalette.DisplaySurface, collapseFraction)
+    val hairlineAlpha = ((collapseFraction - 0.65f) / 0.35f).coerceIn(0f, 1f) * 0.85f
+
+    var titleHeightPx by remember { mutableFloatStateOf(0f) }
+
+    val startX = with(density) { 20.dp.toPx() }
+    val endX = with(density) { 70.dp.toPx() }
+    val txProgress = TitleHorizontalEase.transform((collapseFraction / 0.62f).coerceIn(0f, 1f))
+    val tx = startX + (endX - startX) * txProgress
+
+    val startY = statusBarTopPx + collapsedPx + (expandedExtraPx - titleHeightPx) * 0.5f - with(density) { 2.dp.toPx() }
+    val endY = statusBarTopPx + (collapsedPx - titleHeightPx) * 0.5f
+    val ty = startY + (endY - startY) * collapseFraction
+
+    val titleScale = 1f + (21f / 32f - 1f) * collapseFraction
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(currentHeightDp)
+            .background(bgColor)
+    ) {
+        FilledTonalIconButton(
+            onClick = onBack,
+            shape = CircleShape,
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = CalcPalette.CardContainerHigh,
+                contentColor = CalcPalette.TextPrimary
+            ),
+            modifier = Modifier
+                .padding(
+                    start = 14.dp,
+                    top = with(density) { (statusBarTopPx + (collapsedPx - 42.dp.toPx()) * 0.5f).toDp() }
+                )
+                .size(42.dp)
+        ) {
+            Icon(
+                imageVector = CalcIcons.Back,
+                contentDescription = stringResource(R.string.cd_back),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        // Single title composable for both expanded and collapsed states — never duplicated or clipped
+        Text(
+            text = title,
+            color = CalcPalette.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(
+                fontFamily = FontFamily.Default,
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            modifier = Modifier
+                .onSizeChanged { titleHeightPx = it.height.toFloat() }
+                .graphicsLayer {
+                    translationX = tx
+                    translationY = ty
+                    scaleX = titleScale
+                    scaleY = titleScale
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
+        )
+
+        if (hairlineAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(CalcPalette.Hairline.copy(alpha = hairlineAlpha))
+            )
         }
     }
 }
@@ -648,19 +612,24 @@ private fun UpdateStatusBlock(
                 modifier = Modifier.weight(1f).padding(end = 12.dp),
                 label = "updateLabel"
             ) { st ->
+                val (title, sub) = when (st) {
+                    UpdateState.Idle -> stringResource(R.string.updates_idle_title) to
+                        stringResource(R.string.updates_idle_subtitle)
+                    UpdateState.Checking -> stringResource(R.string.updates_checking_title) to
+                        stringResource(R.string.updates_checking_subtitle)
+                    is UpdateState.UpToDate -> stringResource(R.string.updates_uptodate_title) to
+                        stringResource(R.string.updates_uptodate_subtitle, st.version)
+                    is UpdateState.Available -> stringResource(R.string.updates_available_title, st.version) to
+                        stringResource(R.string.updates_available_subtitle)
+                    is UpdateState.Error -> stringResource(R.string.updates_error_title) to
+                        updateErrorMessage(st.reason, st.httpCode)
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    val (title, sub) = when (st) {
-                        UpdateState.Idle -> "Updates" to "Checks GitHub Releases"
-                        UpdateState.Checking -> "Checking..." to "Querying supeston/Calc"
-                        is UpdateState.UpToDate -> "Up to date" to "Version ${st.version} is latest"
-                        is UpdateState.Available -> "v${st.version} available" to "Ready to download from GitHub"
-                        is UpdateState.Error -> "Check failed" to st.message
-                    }
                     Text(
                         text = title,
                         color = CalcPalette.TextPrimary,
                         style = TextStyle(
-                            fontFamily = CalcFontFamily,
+                            fontFamily = FontFamily.Default,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium
                         ),
@@ -671,7 +640,7 @@ private fun UpdateStatusBlock(
                         text = sub,
                         color = CalcPalette.TextSecondary,
                         style = TextStyle(
-                            fontFamily = CalcFontFamily,
+                            fontFamily = FontFamily.Default,
                             fontSize = 12.5.sp,
                             fontFeatureSettings = "tnum, lnum"
                         ),
@@ -698,9 +667,10 @@ private fun UpdateStatusBlock(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Download",
+                        text = stringResource(R.string.updates_download_button),
+                        maxLines = 1,
                         style = TextStyle(
-                            fontFamily = CalcFontFamily,
+                            fontFamily = FontFamily.Default,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -717,7 +687,7 @@ private fun UpdateStatusBlock(
                         disabledContainerColor = CalcPalette.KeyDigit,
                         disabledContentColor = CalcPalette.TextMuted
                     ),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     if (updateState is UpdateState.Checking) {
                         CircularProgressIndicator(
@@ -732,12 +702,13 @@ private fun UpdateStatusBlock(
                             modifier = Modifier.size(15.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(7.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Check for updates",
+                        text = stringResource(R.string.updates_check_button),
+                        maxLines = 1,
                         style = TextStyle(
-                            fontFamily = CalcFontFamily,
-                            fontSize = 13.5.sp,
+                            fontFamily = FontFamily.Default,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
                         )
                     )
@@ -745,6 +716,64 @@ private fun UpdateStatusBlock(
             }
         }
     }
+}
+
+@Composable
+private fun updateErrorMessage(reason: UpdateErrorReason, httpCode: Int?): String = when (reason) {
+    UpdateErrorReason.NO_RELEASES -> stringResource(R.string.updates_error_no_releases)
+    UpdateErrorReason.HTTP_ERROR -> stringResource(R.string.updates_error_http, httpCode ?: 0)
+    UpdateErrorReason.INVALID_METADATA -> stringResource(R.string.updates_error_invalid_metadata)
+    UpdateErrorReason.PARSE_ERROR -> stringResource(R.string.updates_error_parse)
+    UpdateErrorReason.NETWORK_ERROR -> stringResource(R.string.updates_error_network)
+}
+
+@Composable
+private fun hapticScopeLabel(scope: HapticScope): String = stringResource(
+    when (scope) {
+        HapticScope.ALL -> R.string.haptic_scope_all
+        HapticScope.OPERATORS -> R.string.haptic_scope_operators
+        HapticScope.EQUALS_ONLY -> R.string.haptic_scope_equals
+        HapticScope.OFF -> R.string.haptic_scope_off
+    }
+)
+
+@Composable
+private fun hapticChannelLabel(channel: HapticChannel): String = stringResource(
+    when (channel) {
+        HapticChannel.MEDIA -> R.string.haptic_channel_media
+        HapticChannel.AUTO -> R.string.haptic_channel_auto
+        HapticChannel.HARDWARE -> R.string.haptic_channel_hardware
+        HapticChannel.ALARM -> R.string.haptic_channel_alarm
+        HapticChannel.SYSTEM -> R.string.haptic_channel_system
+    }
+)
+
+@Composable
+private fun hapticChannelCaption(channel: HapticChannel): String = stringResource(
+    when (channel) {
+        HapticChannel.MEDIA -> R.string.haptic_channel_media_caption
+        HapticChannel.AUTO -> R.string.haptic_channel_auto_caption
+        HapticChannel.HARDWARE -> R.string.haptic_channel_hardware_caption
+        HapticChannel.ALARM -> R.string.haptic_channel_alarm_caption
+        HapticChannel.SYSTEM -> R.string.haptic_channel_system_caption
+    }
+)
+
+@Composable
+private fun decimalSeparatorLabel(separator: DecimalSeparator): String = stringResource(
+    when (separator) {
+        DecimalSeparator.DOT -> R.string.decimal_dot
+        DecimalSeparator.COMMA -> R.string.decimal_comma
+    }
+)
+
+@Composable
+private fun roundingShortLabel(option: RoundingOption): String = when (option) {
+    RoundingOption.SMART -> stringResource(R.string.rounding_smart)
+    RoundingOption.TWO -> "2"
+    RoundingOption.FOUR -> "4"
+    RoundingOption.EIGHT -> "8"
+    RoundingOption.MAX -> stringResource(R.string.rounding_max)
 }
 
 @Composable
@@ -758,9 +787,8 @@ private fun HapticStrengthCard(
         steps = 14,
         trackRange = 0.25f..1.0f
     )
-    // Keep external updates synced (e.g., DataStore load)
     LaunchedEffect(strength) {
-        if (kotlin.math.abs(sliderState.value - strength) > 0.01f) {
+        if (abs(sliderState.value - strength) > 0.01f) {
             sliderState.value = strength
         }
     }
@@ -773,10 +801,10 @@ private fun HapticStrengthCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Tap strength",
+                text = stringResource(R.string.haptic_strength_title),
                 color = CalcPalette.TextPrimary,
                 style = TextStyle(
-                    fontFamily = CalcFontFamily,
+                    fontFamily = FontFamily.Default,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -785,7 +813,7 @@ private fun HapticStrengthCard(
                 text = "${(sliderState.value * 100f).roundToInt()}%",
                 color = CalcPalette.TextSecondary,
                 style = TextStyle(
-                    fontFamily = CalcFontFamily,
+                    fontFamily = FontFamily.Default,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     fontFeatureSettings = "tnum, lnum"
@@ -854,8 +882,8 @@ private fun ConnectedOptionRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = TextStyle(
-                        fontFamily = CalcFontFamily,
-                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Default,
+                        fontSize = 12.5.sp,
                         fontWeight = if (index == selectedIndex) FontWeight.SemiBold else FontWeight.Medium,
                         fontFeatureSettings = "tnum, lnum"
                     )
@@ -886,7 +914,7 @@ private fun SegmentedToggleRow(
                 text = subtitle,
                 color = CalcPalette.TextSecondary,
                 style = TextStyle(
-                    fontFamily = CalcFontFamily,
+                    fontFamily = FontFamily.Default,
                     fontSize = 12.5.sp
                 )
             )
@@ -902,7 +930,7 @@ private fun SegmentedToggleRow(
             text = title,
             color = CalcPalette.TextPrimary,
             style = TextStyle(
-                fontFamily = CalcFontFamily,
+                fontFamily = FontFamily.Default,
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.Medium
             )
@@ -964,7 +992,7 @@ private fun CardHeader(title: String, subtitle: String) {
             text = title,
             color = CalcPalette.TextPrimary,
             style = TextStyle(
-                fontFamily = CalcFontFamily,
+                fontFamily = FontFamily.Default,
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.Medium
             )
@@ -973,7 +1001,7 @@ private fun CardHeader(title: String, subtitle: String) {
             text = subtitle,
             color = CalcPalette.TextSecondary,
             style = TextStyle(
-                fontFamily = CalcFontFamily,
+                fontFamily = FontFamily.Default,
                 fontSize = 12.5.sp
             )
         )
@@ -987,7 +1015,7 @@ private fun SectionLabel(text: String) {
         color = CalcPalette.TextMuted,
         modifier = Modifier.padding(start = 6.dp, bottom = 6.dp),
         style = TextStyle(
-            fontFamily = CalcFontFamily,
+            fontFamily = FontFamily.Default,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             letterSpacing = 0.2.sp
@@ -1010,11 +1038,4 @@ private fun groupShape(index: Int, count: Int): Shape = when {
         bottomEnd = GroupOuterRadius
     )
     else -> RoundedCornerShape(GroupInnerRadius)
-}
-
-private fun hardwareStatusTitle(caps: HapticCapabilities): String = when {
-    !caps.hasVibrator -> "No vibration motor detected"
-    caps.supportsPrimitives -> "Linear motor primitives ready"
-    caps.hasAmplitudeControl -> "Amplitude-controlled impulse ready"
-    else -> "Basic vibration motor detected"
 }

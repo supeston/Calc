@@ -34,14 +34,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.teffun.calc.R
 import dev.teffun.calc.data.HistoryEntry
 import dev.teffun.calc.ui.icons.CalcIcons
-import dev.teffun.calc.ui.theme.CalcFontFamily
 import dev.teffun.calc.ui.theme.CalcPalette
 
 @Composable
@@ -104,20 +106,20 @@ fun HistorySheetContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "History",
+                text = stringResource(R.string.history_title),
                 color = CalcPalette.TextPrimary,
                 style = MaterialTheme.typography.headlineSmall.copy(
-                    fontFamily = CalcFontFamily,
+                    fontFamily = FontFamily.Default,
                     fontWeight = FontWeight.Medium
                 )
             )
             if (history.isNotEmpty()) {
                 TextButton(onClick = onClearAll) {
                     Text(
-                        text = "Clear",
+                        text = stringResource(R.string.history_clear),
                         color = CalcPalette.TextSecondary,
                         style = TextStyle(
-                            fontFamily = CalcFontFamily,
+                            fontFamily = FontFamily.Default,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
                         )
@@ -149,10 +151,10 @@ fun HistorySheetContent(
                     )
                 }
                 Text(
-                    text = "No calculations yet",
+                    text = stringResource(R.string.history_empty),
                     color = CalcPalette.TextSecondary,
                     style = TextStyle(
-                        fontFamily = CalcFontFamily,
+                        fontFamily = FontFamily.Default,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -182,7 +184,7 @@ fun HistorySheetContent(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.clickable { onSelectEntry(entry, false) },
                                 style = TextStyle(
-                                    fontFamily = CalcFontFamily,
+                                    fontFamily = FontFamily.Default,
                                     fontSize = 14.sp,
                                     fontFeatureSettings = "tnum, lnum"
                                 )
@@ -192,7 +194,7 @@ fun HistorySheetContent(
                             IconButton(onClick = { onDeleteEntry(entry.id) }) {
                                 Icon(
                                     imageVector = CalcIcons.Trash,
-                                    contentDescription = "Delete entry",
+                                    contentDescription = stringResource(R.string.cd_delete_entry),
                                     tint = CalcPalette.TextMuted,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -205,7 +207,7 @@ fun HistorySheetContent(
                                     text = "≈",
                                     color = CalcPalette.TextMuted,
                                     style = TextStyle(
-                                        fontFamily = CalcFontFamily,
+                                        fontFamily = FontFamily.Default,
                                         fontSize = 19.sp
                                     )
                                 )
@@ -217,7 +219,7 @@ fun HistorySheetContent(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = TextStyle(
-                                    fontFamily = CalcFontFamily,
+                                    fontFamily = FontFamily.Default,
                                     fontSize = 23.sp,
                                     fontWeight = FontWeight.Medium,
                                     fontFeatureSettings = "tnum, lnum"

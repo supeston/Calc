@@ -1,6 +1,7 @@
 package dev.teffun.calc
 
 import dev.teffun.calc.engine.DecimalSeparator
+import dev.teffun.calc.engine.EvalErrorReason
 import dev.teffun.calc.engine.EvalOutcome
 import dev.teffun.calc.engine.ExpressionEngine
 import dev.teffun.calc.engine.RoundingOption
@@ -76,7 +77,7 @@ class ExpressionEngineTest {
 
         val divZero = ExpressionEngine.evaluate("42÷0", DecimalSeparator.DOT, false, RoundingOption.SMART)
         assertTrue(divZero is EvalOutcome.Error)
-        assertEquals("Can't divide by 0", (divZero as EvalOutcome.Error).message)
+        assertEquals(EvalErrorReason.DIVIDE_BY_ZERO, (divZero as EvalOutcome.Error).reason)
     }
 
     @Test

@@ -4,17 +4,24 @@ import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
 
-enum class DecimalSeparator(val char: Char, val label: String) {
-    DOT('.', "Dot (.)"),
-    COMMA(',', "Comma (,)")
+enum class DecimalSeparator(val char: Char) {
+    DOT('.'),
+    COMMA(',')
 }
 
-enum class RoundingOption(val maxDecimals: Int?, val label: String, val shortLabel: String) {
-    SMART(10, "Smart", "Smart"),
-    TWO(2, "2 decimals", "2"),
-    FOUR(4, "4 decimals", "4"),
-    EIGHT(8, "8 decimals", "8"),
-    MAX(14, "Max precision", "Max")
+enum class RoundingOption(val maxDecimals: Int?) {
+    SMART(10),
+    TWO(2),
+    FOUR(4),
+    EIGHT(8),
+    MAX(14)
+}
+
+enum class EvalErrorReason {
+    INVALID_EXPRESSION,
+    DIVIDE_BY_ZERO,
+    TOO_LARGE,
+    INVALID_OPERATION
 }
 
 enum class DisplayGlyphKind {
@@ -40,7 +47,7 @@ sealed interface EvalOutcome {
         val formatted: String,
         val isRounded: Boolean
     ) : EvalOutcome
-    data class Error(val message: String) : EvalOutcome
+    data class Error(val reason: EvalErrorReason) : EvalOutcome
 }
 
 data class RepeatOperation(
@@ -150,7 +157,7 @@ object ExpressionEngine {
         val normalized = prepareExpression(cleaned, autoCloseParens) ?: return EvalOutcome.Empty
         if (normalized.isEmpty()) return EvalOutcome.Empty
 
-        val lexed = tokenize(normalized) ?: return EvalOutcome.Error("Invalid expression")
+        val lexed = tokenize(normalized) ?: return EvalOutcome.Error(EvalErrorReason.INVALID_EXPRESSION)
         if (lexed.isEmpty()) return EvalOutcome.Empty
 
         // Skip preview when expression is only a standalone number (no operator/paren/percent)
@@ -162,18 +169,18 @@ object ExpressionEngine {
         return try {
             val parser = Parser(lexed)
             val value = parser.parseExpression()
-            if (!parser.isAtEnd()) return EvalOutcome.Error("Invalid expression")
+            if (!parser.isAtEnd()) return EvalOutcome.Error(EvalErrorReason.INVALID_EXPRESSION)
             val cleanedVal = cleanPrecision(value, rounding)
             val (formatted, isRounded) = formatNumber(cleanedVal, separator, grouping, rounding)
             EvalOutcome.Value(cleanedVal, formatted, isRounded)
         } catch (e: ArithmeticException) {
             if (e.message?.contains("zero", ignoreCase = true) == true) {
-                EvalOutcome.Error("Can't divide by 0")
+                EvalOutcome.Error(EvalErrorReason.DIVIDE_BY_ZERO)
             } else {
-                EvalOutcome.Error("Too large")
+                EvalOutcome.Error(EvalErrorReason.TOO_LARGE)
             }
         } catch (_: NumberFormatException) {
-            EvalOutcome.Error("Too large")
+            EvalOutcome.Error(EvalErrorReason.TOO_LARGE)
         }
     }
 
@@ -186,7 +193,7 @@ object ExpressionEngine {
         val cleaned = expression.trim()
         if (cleaned.isEmpty()) return EvalOutcome.Empty to null
         val normalized = prepareExpression(cleaned, autoCloseParens = true) ?: return EvalOutcome.Empty to null
-        val lexed = tokenize(normalized) ?: return EvalOutcome.Error("Invalid expression") to null
+        val lexed = tokenize(normalized) ?: return EvalOutcome.Error(EvalErrorReason.INVALID_EXPRESSION) to null
         if (lexed.isEmpty()) return EvalOutcome.Empty to null
 
         val repeatOp = extractRepeatOperation(lexed)
@@ -194,19 +201,19 @@ object ExpressionEngine {
         return try {
             val parser = Parser(lexed)
             val value = parser.parseExpression()
-            if (!parser.isAtEnd()) return EvalOutcome.Error("Invalid expression") to null
+            if (!parser.isAtEnd()) return EvalOutcome.Error(EvalErrorReason.INVALID_EXPRESSION) to null
             val cleanedVal = cleanPrecision(value, rounding)
             val (formatted, isRounded) = formatNumber(cleanedVal, separator, grouping, rounding)
             EvalOutcome.Value(cleanedVal, formatted, isRounded) to repeatOp
         } catch (e: ArithmeticException) {
-            val msg = if (e.message?.contains("zero", ignoreCase = true) == true) {
-                "Can't divide by 0"
+            val reason = if (e.message?.contains("zero", ignoreCase = true) == true) {
+                EvalErrorReason.DIVIDE_BY_ZERO
             } else {
-                "Too large"
+                EvalErrorReason.TOO_LARGE
             }
-            EvalOutcome.Error(msg) to null
+            EvalOutcome.Error(reason) to null
         } catch (_: NumberFormatException) {
-            EvalOutcome.Error("Too large") to null
+            EvalOutcome.Error(EvalErrorReason.TOO_LARGE) to null
         }
     }
 
@@ -224,17 +231,17 @@ object ExpressionEngine {
                 OP_MUL -> current.multiply(repeat.operand, INTERNAL_MC)
                 OP_DIV -> {
                     if (repeat.operand.compareTo(ZERO) == 0) {
-                        return EvalOutcome.Error("Can't divide by 0")
+                        return EvalOutcome.Error(EvalErrorReason.DIVIDE_BY_ZERO)
                     }
                     current.divide(repeat.operand, INTERNAL_MC)
                 }
-                else -> return EvalOutcome.Error("Invalid operation")
+                else -> return EvalOutcome.Error(EvalErrorReason.INVALID_OPERATION)
             }
             val cleanedVal = cleanPrecision(next, rounding)
             val (formatted, isRounded) = formatNumber(cleanedVal, separator, grouping, rounding)
             EvalOutcome.Value(cleanedVal, formatted, isRounded)
         } catch (_: ArithmeticException) {
-            EvalOutcome.Error("Too large")
+            EvalOutcome.Error(EvalErrorReason.TOO_LARGE)
         }
     }
 

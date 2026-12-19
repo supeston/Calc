@@ -4,21 +4,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.teffun.calc.R
 import dev.teffun.calc.engine.ExpressionEngine
 import dev.teffun.calc.haptics.HapticEngine
 import dev.teffun.calc.haptics.HapticRole
@@ -36,7 +36,7 @@ fun CalculatorScreen(
     onDigit: (Char) -> Unit,
     onDecimal: () -> Unit,
     onOperator: (Char) -> Unit,
-    onSmartParen: () -> Unit,
+    onParen: (Char) -> Unit,
     onPercent: () -> Unit,
     onBackspace: () -> Unit,
     onClear: () -> Unit,
@@ -59,7 +59,6 @@ fun CalculatorScreen(
         ExpressiveDisplay(
             state = state,
             swipeToDelete = settings.swipeToDelete,
-            expressiveMotion = settings.expressiveMotion,
             onHistoryClick = {
                 fire(HapticRole.CONTROL)
                 onOpenHistory()
@@ -79,7 +78,6 @@ fun CalculatorScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(0.42f)
-                .windowInsetsPadding(WindowInsets.statusBars)
         )
 
         Column(
@@ -91,39 +89,32 @@ fun CalculatorScreen(
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(gap)
         ) {
-            // Utility row — compact pill silhouettes to give the keypad clear hierarchy
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.74f),
+                    .weight(0.78f),
                 horizontalArrangement = Arrangement.spacedBy(gap)
             ) {
                 KeypadButton(
-                    label = "AC",
-                    contentDescription = "All clear",
+                    label = "(",
+                    contentDescription = stringResource(R.string.cd_open_paren),
                     variant = KeyVariant.UTILITY,
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
-                    onPressHaptic = { fire(HapticRole.CLEAR) },
-                    onClick = onClear,
+                    onPressHaptic = { fire(HapticRole.UTILITY) },
+                    onClick = { onParen('(') },
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 KeypadButton(
-                    label = "( )",
-                    contentDescription = "Parentheses",
+                    label = ")",
+                    contentDescription = stringResource(R.string.cd_close_paren),
                     variant = KeyVariant.UTILITY,
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     onPressHaptic = { fire(HapticRole.UTILITY) },
-                    onClick = onSmartParen,
+                    onClick = { onParen(')') },
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 KeypadButton(
                     label = "%",
-                    contentDescription = "Percent",
+                    contentDescription = stringResource(R.string.cd_percent),
                     variant = KeyVariant.UTILITY,
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     fontSize = 23.sp,
                     onPressHaptic = { fire(HapticRole.UTILITY) },
                     onClick = onPercent,
@@ -131,11 +122,9 @@ fun CalculatorScreen(
                 )
                 KeypadButton(
                     label = ExpressionEngine.OP_DIV.toString(),
-                    contentDescription = "Divide",
+                    contentDescription = stringResource(R.string.cd_divide),
                     variant = KeyVariant.OPERATOR,
                     isActive = state.activeOperator == ExpressionEngine.OP_DIV,
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     fontSize = 34.sp,
                     onPressHaptic = { fire(HapticRole.OPERATOR) },
                     onClick = { onOperator(ExpressionEngine.OP_DIV) },
@@ -143,25 +132,20 @@ fun CalculatorScreen(
                 )
             }
 
-            // Row 7 8 9 ×
             Row(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(gap)
             ) {
                 DigitRow(
                     digits = listOf('7', '8', '9'),
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     onPressHaptic = { fire(HapticRole.DIGIT) },
                     onDigit = onDigit
                 )
                 KeypadButton(
                     label = ExpressionEngine.OP_MUL.toString(),
-                    contentDescription = "Multiply",
+                    contentDescription = stringResource(R.string.cd_multiply),
                     variant = KeyVariant.OPERATOR,
                     isActive = state.activeOperator == ExpressionEngine.OP_MUL,
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     fontSize = 33.sp,
                     onPressHaptic = { fire(HapticRole.OPERATOR) },
                     onClick = { onOperator(ExpressionEngine.OP_MUL) },
@@ -169,25 +153,20 @@ fun CalculatorScreen(
                 )
             }
 
-            // Row 4 5 6 −
             Row(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(gap)
             ) {
                 DigitRow(
                     digits = listOf('4', '5', '6'),
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     onPressHaptic = { fire(HapticRole.DIGIT) },
                     onDigit = onDigit
                 )
                 KeypadButton(
                     label = ExpressionEngine.OP_SUB.toString(),
-                    contentDescription = "Subtract",
+                    contentDescription = stringResource(R.string.cd_subtract),
                     variant = KeyVariant.OPERATOR,
                     isActive = state.activeOperator == ExpressionEngine.OP_SUB,
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     fontSize = 35.sp,
                     onPressHaptic = { fire(HapticRole.OPERATOR) },
                     onClick = { onOperator(ExpressionEngine.OP_SUB) },
@@ -195,25 +174,20 @@ fun CalculatorScreen(
                 )
             }
 
-            // Row 1 2 3 +
             Row(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(gap)
             ) {
                 DigitRow(
                     digits = listOf('1', '2', '3'),
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     onPressHaptic = { fire(HapticRole.DIGIT) },
                     onDigit = onDigit
                 )
                 KeypadButton(
                     label = ExpressionEngine.OP_ADD.toString(),
-                    contentDescription = "Add",
+                    contentDescription = stringResource(R.string.cd_add),
                     variant = KeyVariant.OPERATOR,
                     isActive = state.activeOperator == ExpressionEngine.OP_ADD,
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     fontSize = 34.sp,
                     onPressHaptic = { fire(HapticRole.OPERATOR) },
                     onClick = { onOperator(ExpressionEngine.OP_ADD) },
@@ -221,7 +195,6 @@ fun CalculatorScreen(
                 )
             }
 
-            // Bottom thumb row: 0  .  ⌫  = (easy one-handed reach on tall phones)
             Row(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(gap)
@@ -230,18 +203,14 @@ fun CalculatorScreen(
                     label = "0",
                     contentDescription = "0",
                     variant = KeyVariant.DIGIT,
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     onPressHaptic = { fire(HapticRole.DIGIT) },
                     onClick = { onDigit('0') },
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 KeypadButton(
                     label = settings.decimalSeparator.char.toString(),
-                    contentDescription = "Decimal point",
+                    contentDescription = stringResource(R.string.cd_decimal_point),
                     variant = KeyVariant.DIGIT,
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     fontSize = 32.sp,
                     onPressHaptic = { fire(HapticRole.DIGIT) },
                     onClick = onDecimal,
@@ -249,10 +218,8 @@ fun CalculatorScreen(
                 )
                 KeypadButton(
                     icon = CalcIcons.Backspace,
-                    contentDescription = "Backspace, hold to clear",
+                    contentDescription = stringResource(R.string.cd_backspace),
                     variant = KeyVariant.DIGIT,
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     onPressHaptic = { fire(HapticRole.DELETE) },
                     onLongPressHaptic = { fire(HapticRole.CLEAR) },
                     onClick = onBackspace,
@@ -261,10 +228,8 @@ fun CalculatorScreen(
                 )
                 KeypadButton(
                     label = "=",
-                    contentDescription = "Equals",
+                    contentDescription = stringResource(R.string.cd_equals),
                     variant = KeyVariant.EQUALS,
-                    shapeFeedback = settings.shapeFeedback,
-                    expressiveMotion = settings.expressiveMotion,
                     fontSize = 36.sp,
                     onPressHaptic = { fire(HapticRole.EQUALS) },
                     onClick = onEquals,
@@ -278,10 +243,8 @@ fun CalculatorScreen(
 }
 
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.DigitRow(
+private fun RowScope.DigitRow(
     digits: List<Char>,
-    shapeFeedback: Boolean,
-    expressiveMotion: Boolean,
     onPressHaptic: () -> Unit,
     onDigit: (Char) -> Unit
 ) {
@@ -290,8 +253,6 @@ private fun androidx.compose.foundation.layout.RowScope.DigitRow(
             label = d.toString(),
             contentDescription = d.toString(),
             variant = KeyVariant.DIGIT,
-            shapeFeedback = shapeFeedback,
-            expressiveMotion = expressiveMotion,
             onPressHaptic = onPressHaptic,
             onClick = { onDigit(d) },
             modifier = Modifier.weight(1f).fillMaxHeight()

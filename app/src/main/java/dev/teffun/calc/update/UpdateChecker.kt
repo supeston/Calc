@@ -11,6 +11,14 @@ const val GITHUB_REPO = "Calc"
 const val GITHUB_REPO_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO"
 const val GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
 
+enum class UpdateErrorReason {
+    NO_RELEASES,
+    HTTP_ERROR,
+    INVALID_METADATA,
+    PARSE_ERROR,
+    NETWORK_ERROR
+}
+
 sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
@@ -21,7 +29,10 @@ sealed interface UpdateState {
         val releaseUrl: String,
         val notes: String
     ) : UpdateState
-    data class Error(val message: String) : UpdateState
+    data class Error(
+        val reason: UpdateErrorReason,
+        val httpCode: Int? = null
+    ) : UpdateState
 }
 
 object UpdateChecker {
@@ -39,16 +50,16 @@ object UpdateChecker {
 
             val code = connection.responseCode
             if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-                return@withContext UpdateState.Error("No published releases found")
+                return@withContext UpdateState.Error(UpdateErrorReason.NO_RELEASES)
             }
             if (code !in 200..299) {
-                return@withContext UpdateState.Error("GitHub returned HTTP $code")
+                return@withContext UpdateState.Error(UpdateErrorReason.HTTP_ERROR, httpCode = code)
             }
 
             val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             parseReleaseJson(body, currentVersion)
-        } catch (e: Exception) {
-            UpdateState.Error(e.localizedMessage?.take(80) ?: "Network error")
+        } catch (_: Exception) {
+            UpdateState.Error(UpdateErrorReason.NETWORK_ERROR)
         } finally {
             connection?.disconnect()
         }
@@ -59,7 +70,7 @@ object UpdateChecker {
             val root = JSONObject(jsonBody)
             val tag = root.optString("tag_name").trim()
             if (tag.isEmpty()) {
-                return UpdateState.Error("Invalid release metadata")
+                return UpdateState.Error(UpdateErrorReason.INVALID_METADATA)
             }
             val htmlUrl = root.optString("html_url").ifBlank { "$GITHUB_REPO_URL/releases/latest" }
             val notes = root.optString("body").trim()
@@ -87,7 +98,7 @@ object UpdateChecker {
                 UpdateState.UpToDate(currentVersion.removePrefix("v").removePrefix("V"))
             }
         } catch (_: Exception) {
-            UpdateState.Error("Could not parse release response")
+            UpdateState.Error(UpdateErrorReason.PARSE_ERROR)
         }
     }
 

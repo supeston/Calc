@@ -1,3 +1,91 @@
 <resources>
-    <string name="app_name">Calc</string>
+    <string name="app_name">Калькулятор</string>
+
+    <string name="cd_history">История</string>
+    <string name="cd_settings">Настройки</string>
+    <string name="cd_back">Назад</string>
+    <string name="cd_delete_entry">Удалить запись</string>
+    <string name="cd_open_github">Открыть репозиторий на GitHub</string>
+
+    <string name="cd_open_paren">Открывающая скобка</string>
+    <string name="cd_close_paren">Закрывающая скобка</string>
+    <string name="cd_percent">Процент</string>
+    <string name="cd_divide">Разделить</string>
+    <string name="cd_multiply">Умножить</string>
+    <string name="cd_subtract">Вычесть</string>
+    <string name="cd_add">Сложить</string>
+    <string name="cd_decimal_point">Десятичный разделитель</string>
+    <string name="cd_backspace">Стереть, удержание — очистить всё</string>
+    <string name="cd_equals">Равно</string>
+
+    <string name="copied_notice">Скопировано</string>
+    <string name="clipboard_label">Результат вычисления</string>
+
+    <string name="history_title">История</string>
+    <string name="history_clear">Очистить</string>
+    <string name="history_empty">Пока нет вычислений</string>
+
+    <string name="error_invalid_expression">Некорректное выражение</string>
+    <string name="error_divide_by_zero">Деление на ноль</string>
+    <string name="error_too_large">Слишком большое число</string>
+    <string name="error_invalid_operation">Неверная операция</string>
+
+    <string name="settings_title">Настройки</string>
+
+    <string name="section_haptics">Виброотклик</string>
+    <string name="haptic_scope_title">Срабатывание</string>
+    <string name="haptic_scope_subtitle">На каких клавишах работает вибрация</string>
+    <string name="haptic_scope_all">Все</string>
+    <string name="haptic_scope_operators">Знаки</string>
+    <string name="haptic_scope_equals">=</string>
+    <string name="haptic_scope_off">Выкл</string>
+    <string name="haptic_strength_title">Сила отклика</string>
+    <string name="bypass_touch_title">Обход системного отключения</string>
+    <string name="bypass_touch_subtitle">Прямой вызов вибромотора, даже если системная вибрация касаний выключена</string>
+    <string name="haptic_channel_label">Канал вибрации</string>
+    <string name="haptic_channel_media">Медиа</string>
+    <string name="haptic_channel_media_caption">Работает на OriginOS при выключенной вибрации касаний</string>
+    <string name="haptic_channel_auto">Авто</string>
+    <string name="haptic_channel_auto_caption">Прямой вызов вибромотора без категории</string>
+    <string name="haptic_channel_hardware">Аппаратный</string>
+    <string name="haptic_channel_hardware_caption">Канал аппаратного отклика системы</string>
+    <string name="haptic_channel_alarm">Будильник</string>
+    <string name="haptic_channel_alarm_caption">Максимальный приоритет без системных прав</string>
+    <string name="haptic_channel_system">Система</string>
+    <string name="haptic_channel_system_caption">Подчиняется системной настройке вибрации</string>
+
+    <string name="section_display">Вычисления и вывод</string>
+    <string name="decimal_separator_title">Десятичный разделитель</string>
+    <string name="decimal_separator_subtitle">На клавиатуре, в выражении и результате</string>
+    <string name="decimal_dot">Точка (.)</string>
+    <string name="decimal_comma">Запятая (,)</string>
+    <string name="rounding_title">Округление</string>
+    <string name="rounding_subtitle">«Умно» убирает хвосты дробей и отмечает приближение знаком ≈</string>
+    <string name="rounding_smart">Умно</string>
+    <string name="rounding_max">Макс</string>
+    <string name="grouping_title">Разделитель разрядов</string>
+    <string name="grouping_subtitle">Форматировать 1000000 как 1\u202F000\u202F000</string>
+    <string name="swipe_delete_title">Свайп для удаления</string>
+    <string name="swipe_delete_subtitle">Свайп влево по дисплею стирает последний символ</string>
+    <string name="save_history_title">Сохранять историю</string>
+    <string name="save_history_subtitle">Хранить прошлые вычисления на устройстве</string>
+
+    <string name="section_about">О приложении</string>
+    <string name="about_dev_version">Разработчик: teffun · v%1$s</string>
+    <string name="updates_idle_title">Обновления</string>
+    <string name="updates_idle_subtitle">Проверка релизов на GitHub</string>
+    <string name="updates_checking_title">Проверка…</string>
+    <string name="updates_checking_subtitle">Запрос последнего релиза</string>
+    <string name="updates_uptodate_title">Актуальная версия</string>
+    <string name="updates_uptodate_subtitle">Установлена версия %1$s</string>
+    <string name="updates_available_title">Доступна v%1$s</string>
+    <string name="updates_available_subtitle">Готова к загрузке с GitHub</string>
+    <string name="updates_error_title">Не удалось проверить</string>
+    <string name="updates_error_no_releases">Опубликованные релизы не найдены</string>
+    <string name="updates_error_http">Ошибка сервера (HTTP %1$d)</string>
+    <string name="updates_error_invalid_metadata">Некорректные данные релиза</string>
+    <string name="updates_error_parse">Не удалось разобрать ответ</string>
+    <string name="updates_error_network">Ошибка сети</string>
+    <string name="updates_check_button">Проверить обновления</string>
+    <string name="updates_download_button">Скачать</string>
 </resources>

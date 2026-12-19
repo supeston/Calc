@@ -3,6 +3,7 @@ package dev.teffun.calc.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -20,8 +21,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.teffun.calc.R
 import dev.teffun.calc.ui.components.HistorySheet
 import dev.teffun.calc.ui.screens.CalculatorScreen
 import dev.teffun.calc.ui.screens.SettingsScreen
@@ -34,10 +37,11 @@ private enum class AppRoute { CALCULATOR, SETTINGS }
 fun CalcApp(vm: CalcViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val clipboardLabel = stringResource(R.string.clipboard_label)
     var route by remember { mutableStateOf(AppRoute.CALCULATOR) }
     var showHistory by remember { mutableStateOf(false) }
 
-    CalcTheme(expressiveMotion = state.settings.expressiveMotion) {
+    CalcTheme {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = CalcPalette.Background
@@ -46,17 +50,13 @@ fun CalcApp(vm: CalcViewModel = viewModel()) {
                 targetState = route,
                 transitionSpec = {
                     val forward = targetState == AppRoute.SETTINGS
-                    if (state.settings.expressiveMotion) {
-                        val enter = slideInHorizontally(
-                            animationSpec = spring(stiffness = 520f, dampingRatio = 0.86f)
-                        ) { full -> if (forward) full / 4 else -full / 4 } + fadeIn(tween(180))
-                        val exit = slideOutHorizontally(
-                            animationSpec = spring(stiffness = 520f, dampingRatio = 0.88f)
-                        ) { full -> if (forward) -full / 6 else full / 6 } + fadeOut(tween(130))
-                        enter togetherWith exit
-                    } else {
-                        fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-                    }
+                    val enter = slideInHorizontally(
+                        animationSpec = spring(stiffness = 520f, dampingRatio = 0.86f)
+                    ) { full -> if (forward) full / 4 else -full / 4 } + fadeIn(tween(180))
+                    val exit = slideOutHorizontally(
+                        animationSpec = spring(stiffness = 520f, dampingRatio = 0.88f)
+                    ) { full -> if (forward) -full / 6 else full / 6 } + fadeOut(tween(130))
+                    enter togetherWith exit
                 },
                 label = "screenRoute"
             ) { current ->
@@ -68,33 +68,28 @@ fun CalcApp(vm: CalcViewModel = viewModel()) {
                             onDigit = vm::onDigit,
                             onDecimal = vm::onDecimal,
                             onOperator = vm::onOperator,
-                            onSmartParen = vm::onSmartParen,
+                            onParen = vm::onParen,
                             onPercent = vm::onPercent,
                             onBackspace = vm::onBackspace,
                             onClear = vm::onClear,
                             onEquals = vm::onEquals,
                             onOpenHistory = { showHistory = true },
-                            onOpenSettings = {
-                                vm.refreshHapticCapabilities()
-                                route = AppRoute.SETTINGS
-                            },
+                            onOpenSettings = { route = AppRoute.SETTINGS },
                             onCopyResult = { text ->
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                clipboard?.setPrimaryClip(ClipData.newPlainText("Calc result", text))
+                                clipboard?.setPrimaryClip(ClipData.newPlainText(clipboardLabel, text))
                                 vm.notifyCopied()
                             }
                         )
                     }
                     AppRoute.SETTINGS -> {
-                        androidx.activity.compose.BackHandler { route = AppRoute.CALCULATOR }
+                        BackHandler { route = AppRoute.CALCULATOR }
                         SettingsScreen(
                             settings = state.settings,
-                            capabilities = state.hapticCapabilities,
                             updateState = state.updateState,
                             haptics = vm.haptics,
                             onBack = { route = AppRoute.CALCULATOR },
                             onHapticScopeChange = vm::setHapticScope,
-                            onHapticStyleChange = vm::setHapticStyle,
                             onHapticChannelChange = vm::setHapticChannel,
                             onHapticStrengthChange = vm::setHapticStrength,
                             onBypassTouchChange = vm::setBypassTouch,
@@ -103,8 +98,6 @@ fun CalcApp(vm: CalcViewModel = viewModel()) {
                             onGroupingChange = vm::setGrouping,
                             onSwipeToDeleteChange = vm::setSwipeToDelete,
                             onSaveHistoryChange = vm::setSaveHistory,
-                            onExpressiveMotionChange = vm::setExpressiveMotion,
-                            onShapeFeedbackChange = vm::setShapeFeedback,
                             onCheckUpdates = vm::checkForUpdates
                         )
                     }
