@@ -16,7 +16,8 @@ internal data class DisplayContent(
     val error: Boolean,
     val rounded: Boolean,
     val committed: Boolean,
-    val edit: Int
+    val edit: Int,
+    val firstTokenId: Long? = null
 )
 
 // All advances, including the ink overhang of fallback fonts, use the same design size.
@@ -84,7 +85,8 @@ internal data class Scene(
     val committed: Boolean,
     val pen: Float = 1f,
     val penOffset: Float = 0f,
-    val reset: Float = 0f
+    val reset: Float = 0f,
+    val firstTokenId: Long? = null
 )
 
 private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
@@ -101,7 +103,8 @@ internal fun DisplayFont.scene(content: DisplayContent): Scene {
         lower = Line(line(content.preview), 143f, if (content.error) 19f else 30f,
             if (content.error) CalcPalette.ErrorSoft else CalcPalette.TextSecondary,
             approx = !result && content.rounded),
-        committed = result
+        committed = result,
+        firstTokenId = content.firstTokenId
     )
 }
 
@@ -132,7 +135,9 @@ internal class Stroke(private val from: Run, private val to: Run) {
         for (i in 0 until common) {
             val a = from.cells[i]
             val b = to.cells[i]
-            cells.add(Cell(b.mark, mix(a.gap, b.gap, progress), mix(a.visible, b.visible, progress)))
+            cells.add(if (a == b) a else a.copy(
+                gap = mix(a.gap, b.gap, progress), visible = mix(a.visible, b.visible, progress)
+            ))
         }
         for (i in common until source.cells.size) {
             val part = (exposed - (i - common)).coerceIn(0f, 1f)
@@ -159,9 +164,18 @@ internal class DisplayMotion(font: DisplayFont, private val start: Scene, val en
         start.lower.run.text == end.main.run.text && start.lower.run.cells.isNotEmpty()
     private val continuation = start.committed && (end.main.run.text.startsWith(start.main.run.text + " ") ||
         end.main.run.text.startsWith(start.main.run.text + "%"))
+    // A fresh digit after equals can also match the prefix. Only backspace retains its token.
+    private val erasingResult = start.committed && !end.committed &&
+        start.firstTokenId != null && start.firstTokenId == end.firstTokenId &&
+        end.main.run.cells.size < start.main.run.cells.size
+    private val fadeHistory = erasingResult || (!start.committed && start.reset == 0f &&
+        start.upper.run.cells.isNotEmpty() && start.upper.opacity < 1f && end.upper.run.cells.isEmpty())
     private val clearing = end.main.run.cells.isEmpty() && (start.committed || start.main.run.cells.size > 1)
-    private val origin = if (start.reset > 0f || (start.committed && !continuation && end.main.run.text != start.main.run.text))
-        end.main.copy(run = font.line("")) else start.main
+    private val origin = when {
+        start.reset > 0f -> end.main.copy(run = font.line(""))
+        !start.committed || continuation || erasingResult || end.main.run.text == start.main.run.text -> start.main
+        else -> end.main.copy(run = font.line(""))
+    }
     private val stroke = Stroke(origin.run, end.main.run)
     private val solve = Stroke(start.main.run, end.upper.run)
     private val digit = font.mark('0')
@@ -225,7 +239,10 @@ internal class DisplayMotion(font: DisplayFont, private val start: Scene, val en
         }
         // A new edit may interrupt the lift while the result still occupies the preview lane.
         val room = ((preview.y - main.y - 45f) / 20f).coerceIn(0f, 1f)
-        return end.copy(main = main, lower = preview.copy(opacity = preview.opacity * room),
+        val history = if (fadeHistory) {
+            start.upper.copy(opacity = start.upper.opacity * (1f - t), caret = 0f)
+        } else end.upper
+        return end.copy(upper = history, main = main, lower = preview.copy(opacity = preview.opacity * room),
             pen = pen, penOffset = shift)
     }
 }

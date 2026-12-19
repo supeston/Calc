@@ -319,7 +319,14 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 val promotedRaw = editableRaw.dropLast(1)
-                val nextTokens = promotedRaw.map { RawGlyph(nextId(), it) }
+                val nextTokens = promotedRaw.mapIndexed { index, ch ->
+                    val token = current.tokens.getOrNull(index)
+                    when {
+                        token == null -> RawGlyph(nextId(), ch)
+                        token.ch == ch -> token
+                        else -> token.copy(ch = ch) // Rounding can carry into a surviving digit.
+                    }
+                }
                 return@update recompute(
                     current.copy(
                         tokens = nextTokens,

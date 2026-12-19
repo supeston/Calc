@@ -38,7 +38,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -94,8 +93,6 @@ fun ExpressiveDisplay(
     }
 
     val delete by rememberUpdatedState(onSwipeDelete)
-    var dragAccum by remember { mutableFloatStateOf(0f) }
-    var deletedInDrag by remember { mutableStateOf(false) }
     val swipeThresholdPx = with(density) { 46.dp.toPx() }
 
     val borderBrush = Brush.verticalGradient(
@@ -119,27 +116,16 @@ fun ExpressiveDisplay(
             .border(width = 1.dp, brush = borderBrush, shape = displayShape)
             .then(
                 if (swipeToDelete) {
-                    Modifier.pointerInput(state.isEmpty) {
+                    Modifier.pointerInput(state.isEmpty, swipeThresholdPx) {
+                        var dragAccum = 0f
                         detectHorizontalDragGestures(
-                            onDragStart = {
-                                dragAccum = 0f
-                                deletedInDrag = false
-                            },
-                            onDragEnd = {
-                                dragAccum = 0f
-                                deletedInDrag = false
-                            },
-                            onDragCancel = {
-                                dragAccum = 0f
-                                deletedInDrag = false
-                            },
+                            onDragStart = { dragAccum = 0f },
                             onHorizontalDrag = { change, dragAmount ->
-                                if (state.isEmpty || deletedInDrag) return@detectHorizontalDragGestures
+                                if (state.isEmpty) return@detectHorizontalDragGestures
                                 change.consume()
                                 dragAccum += dragAmount
-                                if (dragAccum <= -swipeThresholdPx) {
-                                    deletedInDrag = true
-                                    dragAccum = 0f
+                                while (dragAccum <= -swipeThresholdPx) {
+                                    dragAccum += swipeThresholdPx
                                     delete()
                                 }
                             },
@@ -248,7 +234,7 @@ private fun DisplayCanvas(state: CalcUiState, onCopy: (String) -> Unit) {
         state.formattedExpression, state.previousExpression.orEmpty(),
         if (error != null) errorMessage(error) else value?.formatted.orEmpty(),
         error != null, state.lastRoundedFlag || value?.isRounded == true,
-        state.justEvaluated, state.editTick
+        state.justEvaluated, state.editTick, state.tokens.firstOrNull()?.id
     )
     val font = remember { DisplayFont() }
     var frame by remember { mutableStateOf(font.scene(content)) }
