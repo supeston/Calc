@@ -355,6 +355,8 @@ object ExpressionEngine {
     private fun collapseRepeatingTail(value: BigDecimal, candidate: BigDecimal): BigDecimal {
         val fraction = candidate.toPlainString().substringAfter('.')
         val digit = fraction[fraction.lastIndex - 1]
+        if (digit !in '1'..'9') return candidate
+
         // Only count a different final digit if HALF_UP actually incremented it.
         if (fraction.last() != digit &&
             (fraction.last() != digit + 1 || candidate.abs() <= value.abs())
@@ -364,7 +366,10 @@ object ExpressionEngine {
         while (runStart > 0 && fraction[runStart - 1] == digit) runStart--
         if (fraction.length - runStart < 3) return candidate
 
-        return value.setScale(maxOf(2, runStart + 1), RoundingMode.HALF_UP)
+        val startsAtFirstSignificantDigit = candidate.abs() < BigDecimal.ONE &&
+            fraction.take(runStart).all { it == '0' }
+        val targetScale = if (startsAtFirstSignificantDigit) runStart + 2 else maxOf(2, runStart + 1)
+        return value.setScale(targetScale, RoundingMode.HALF_UP)
     }
 
     private fun formatScientific(value: BigDecimal, separator: DecimalSeparator): String {

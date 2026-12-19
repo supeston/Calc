@@ -70,6 +70,32 @@ class ExpressionEngineTest {
     }
 
     @Test
+    fun autoPreservesSignificantDigitsAfterRepeatedZeros() {
+        val result = ExpressionEngine.evaluate(
+            "1÷1.00001", DecimalSeparator.DOT, false, RoundingOption.SMART
+        ) as EvalOutcome.Value
+        assertEquals("0.9999900001", result.formatted)
+        assertTrue(result.isRounded)
+    }
+
+    @Test
+    fun autoKeepsTwoSignificantDigitsWhenTheRepeatingTailFollowsOnlyZeros() {
+        val cases = mapOf(
+            "1÷30" to "0.033",
+            "1÷300" to "0.0033",
+            "−1÷150" to "−0.0067",
+            "31÷30" to "1.03"
+        )
+        for ((expression, expected) in cases) {
+            val result = ExpressionEngine.evaluate(
+                expression, DecimalSeparator.DOT, false, RoundingOption.SMART
+            ) as EvalOutcome.Value
+            assertEquals(expression, expected, result.formatted)
+            assertTrue(expression, result.isRounded)
+        }
+    }
+
+    @Test
     fun autoKeepsExactResultsWithoutApproximation() {
         for ((expression, expected) in mapOf(
             "1333÷1000" to "1.333",
