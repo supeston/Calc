@@ -5,7 +5,7 @@
     <string name="cd_settings">Настройки</string>
     <string name="cd_back">Назад</string>
     <string name="cd_delete_entry">Удалить запись</string>
-    <string name="cd_open_github">Открыть репозиторий на GitHub</string>
+    <string name="cd_open_github">Открыть на GitHub</string>
 
     <string name="cd_open_paren">Открывающая скобка</string>
     <string name="cd_close_paren">Закрывающая скобка</string>
@@ -32,60 +32,95 @@
 
     <string name="settings_title">Настройки</string>
 
-    <string name="section_haptics">Виброотклик</string>
+    <string name="section_input_haptics">Ввод и отклик</string>
     <string name="haptic_scope_title">Срабатывание</string>
-    <string name="haptic_scope_subtitle">На каких клавишах работает вибрация</string>
+    <string name="haptic_scope_subtitle">На каких кнопках работает отклик</string>
     <string name="haptic_scope_all">Все</string>
     <string name="haptic_scope_operators">Знаки</string>
     <string name="haptic_scope_equals">=</string>
     <string name="haptic_scope_off">Выкл</string>
     <string name="haptic_strength_title">Сила отклика</string>
     <string name="bypass_touch_title">Обход системного отключения</string>
-    <string name="bypass_touch_subtitle">Прямой вызов вибромотора, даже если системная вибрация касаний выключена</string>
     <string name="haptic_channel_label">Канал вибрации</string>
     <string name="haptic_channel_media">Медиа</string>
-    <string name="haptic_channel_media_caption">Работает на OriginOS при выключенной вибрации касаний</string>
     <string name="haptic_channel_auto">Авто</string>
-    <string name="haptic_channel_auto_caption">Прямой вызов вибромотора без категории</string>
     <string name="haptic_channel_hardware">Аппаратный</string>
-    <string name="haptic_channel_hardware_caption">Канал аппаратного отклика системы</string>
     <string name="haptic_channel_alarm">Будильник</string>
-    <string name="haptic_channel_alarm_caption">Максимальный приоритет без системных прав</string>
     <string name="haptic_channel_system">Система</string>
-    <string name="haptic_channel_system_caption">Подчиняется системной настройке вибрации</string>
+    <string name="swipe_delete_title">Свайп для удаления</string>
+    <string name="swipe_delete_subtitle">Свайп влево стирает символ</string>
 
-    <string name="section_display">Вычисления и вывод</string>
+    <string name="section_calculations">Вычисления</string>
     <string name="decimal_separator_title">Десятичный разделитель</string>
-    <string name="decimal_separator_subtitle">На клавиатуре, в выражении и результате</string>
+    <string name="decimal_separator_subtitle">Как будет выглядеть на клавиатуре и в результате</string>
     <string name="decimal_dot">Точка (.)</string>
     <string name="decimal_comma">Запятая (,)</string>
     <string name="rounding_title">Округление</string>
-    <string name="rounding_subtitle">«Умно» убирает хвосты дробей и отмечает приближение знаком ≈</string>
+    <string name="rounding_subtitle">«Умно» округляет длинные дроби и ставит ≈</string>
     <string name="rounding_smart">Умно</string>
     <string name="rounding_max">Макс</string>
     <string name="grouping_title">Разделитель разрядов</string>
-    <string name="grouping_subtitle">Форматировать 1000000 как 1\u202F000\u202F000</string>
-    <string name="swipe_delete_title">Свайп для удаления</string>
-    <string name="swipe_delete_subtitle">Свайп влево по дисплею стирает последний символ</string>
+    <string name="grouping_subtitle">1\u202F000\u202F000 вместо 1000000</string>
+
+    <string name="section_data">Данные</string>
     <string name="save_history_title">Сохранять историю</string>
-    <string name="save_history_subtitle">Хранить прошлые вычисления на устройстве</string>
+    <string name="save_history_subtitle">Хранить прошлые расчёты</string>
 
     <string name="section_about">О приложении</string>
-    <string name="about_dev_version">Разработчик: teffun · v%1$s</string>
-    <string name="updates_idle_title">Обновления</string>
-    <string name="updates_idle_subtitle">Проверка релизов на GitHub</string>
-    <string name="updates_checking_title">Проверка…</string>
-    <string name="updates_checking_subtitle">Запрос последнего релиза</string>
-    <string name="updates_uptodate_title">Актуальная версия</string>
-    <string name="updates_uptodate_subtitle">Установлена версия %1$s</string>
-    <string name="updates_available_title">Доступна v%1$s</string>
-    <string name="updates_available_subtitle">Готова к загрузке с GitHub</string>
-    <string name="updates_error_title">Не удалось проверить</string>
-    <string name="updates_error_no_releases">Опубликованные релизы не найдены</string>
-    <string name="updates_error_http">Ошибка сервера (HTTP %1$d)</string>
-    <string name="updates_error_invalid_metadata">Некорректные данные релиза</string>
-    <string name="updates_error_parse">Не удалось разобрать ответ</string>
-    <string name="updates_error_network">Ошибка сети</string>
+    <string name="about_title">О приложении</string>
+    <string name="about_description">Простой калькулятор на каждый день</string>
+    <string name="about_version_value">Версия %1$s</string>
+    <string name="about_version_short">v%1$s</string>
+    <string name="about_developer">teffun</string>
+    <string name="about_update_badge">Обновление</string>
+    <string name="about_github_link">Открыть на GitHub</string>
+
     <string name="updates_check_button">Проверить обновления</string>
-    <string name="updates_download_button">Скачать</string>
+    <string name="updates_checking_button">Идёт проверка</string>
+    <string name="updates_uptodate_button">Установлена последняя версия</string>
+    <string name="updates_update_button">Обновить</string>
+    <string name="updates_cancel_button">Отмена</string>
+    <string name="updates_open_settings_button">Открыть настройки</string>
+    <string name="updates_install_button">Установить</string>
+    <string name="updates_installing_button">Установка</string>
+    <string name="updates_retry_button">Повторить</string>
+
+    <string name="updates_available_title">Доступна версия %1$s</string>
+    <string name="updates_available_subtitle">Готово к загрузке прямо в приложении</string>
+    <string name="updates_downloading_title">Загрузка версии %1$s</string>
+    <string name="updates_downloading_progress">%1$s из %2$s</string>
+    <string name="updates_downloading_progress_unknown">%1$s</string>
+    <string name="updates_permission_title">Нужно разрешение на установку</string>
+    <string name="updates_permission_subtitle">Разрешите этому приложению устанавливать обновления в настройках телефона</string>
+    <string name="updates_ready_title">Готово к установке</string>
+    <string name="updates_ready_subtitle">Версия %1$s загружена</string>
+    <string name="updates_installing_title">Открываем установщик</string>
+    <string name="updates_installing_subtitle">Подтвердите обновление в окне системы</string>
+
+    <string name="updates_error_title">Не удалось обновить</string>
+    <string name="updates_error_no_releases">Релизы пока не опубликованы</string>
+    <string name="updates_error_http">Ошибка сервера (HTTP %1$d)</string>
+    <string name="updates_error_invalid_metadata">Не удалось прочитать данные релиза</string>
+    <string name="updates_error_no_apk">В релизе нет файла установки</string>
+    <string name="updates_error_parse">Не удалось разобрать список релизов</string>
+    <string name="updates_error_network">Нет соединения с сервером</string>
+    <string name="updates_error_download">Загрузка прервалась, попробуйте ещё раз</string>
+    <string name="updates_error_storage">Недостаточно места в памяти</string>
+    <string name="updates_error_conflict">Конфликт подписи: обновите вручную</string>
+    <string name="updates_error_invalid_package">Загруженный файл повреждён или не подходит</string>
+    <string name="updates_error_aborted">Установка отменена</string>
+    <string name="updates_error_install">Не удалось запустить установку</string>
+
+    <string name="changelog_section_title">История версий</string>
+    <string name="changelog_badge_new">Новое</string>
+    <string name="changelog_badge_installed">Установлено</string>
+    <string name="changelog_kind_added">Добавлено</string>
+    <string name="changelog_kind_changed">Изменено</string>
+    <string name="changelog_kind_fixed">Исправлено</string>
+    <string name="changelog_kind_removed">Удалено</string>
+    <string name="changelog_empty_notes">Подробное описание не указано</string>
+    <string name="changelog_loading">Загружаем историю версий</string>
+    <string name="changelog_error_title">Не удалось загрузить историю</string>
+    <string name="changelog_retry">Повторить</string>
+    <string name="changelog_open_release">Страница релиза</string>
 </resources>

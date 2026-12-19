@@ -246,10 +246,11 @@ class CalcScreenshotTest {
                 updateState = UpdateState.Idle,
                 haptics = haptics,
                 onBack = {},
+                onOpenAbout = {},
                 onHapticScopeChange = {}, onHapticChannelChange = {},
                 onHapticStrengthChange = {}, onBypassTouchChange = {}, onDecimalSeparatorChange = {},
                 onRoundingChange = {}, onGroupingChange = {}, onSwipeToDeleteChange = {},
-                onSaveHistoryChange = {}, onCheckUpdates = {}
+                onSaveHistoryChange = {}
             )
         }
         composeRule.onAllNodesWithText("Настройки").assertCountEquals(1)
@@ -273,10 +274,11 @@ class CalcScreenshotTest {
                     updateState = UpdateState.Idle,
                     haptics = haptics,
                     onBack = {},
+                    onOpenAbout = {},
                     onHapticScopeChange = {}, onHapticChannelChange = {},
                     onHapticStrengthChange = {}, onBypassTouchChange = {}, onDecimalSeparatorChange = {},
                     onRoundingChange = {}, onGroupingChange = {}, onSwipeToDeleteChange = {},
-                    onSaveHistoryChange = {}, onCheckUpdates = {},
+                    onSaveHistoryChange = {},
                     listState = listState
                 )
             }
@@ -296,15 +298,16 @@ class CalcScreenshotTest {
                     updateState = UpdateState.Idle,
                     haptics = haptics,
                     onBack = {},
+                    onOpenAbout = {},
                     onHapticScopeChange = {}, onHapticChannelChange = {},
                     onHapticStrengthChange = {}, onBypassTouchChange = {}, onDecimalSeparatorChange = {},
                     onRoundingChange = {}, onGroupingChange = {}, onSwipeToDeleteChange = {},
-                    onSaveHistoryChange = {}, onCheckUpdates = {}
+                    onSaveHistoryChange = {}
                 )
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNode(hasScrollAction()).performScrollToIndex(2)
+        composeRule.onNode(hasScrollAction()).performScrollToIndex(3)
         composeRule.waitForIdle()
         composeRule.onAllNodesWithText("Настройки").assertCountEquals(1)
         composeRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/07_settings_bottom.png")
@@ -312,28 +315,38 @@ class CalcScreenshotTest {
 
     @Test
     fun captureSettingsUpdateAvailable() {
+        val sampleRelease = dev.teffun.calc.update.ReleaseInfo(
+            tagName = "v1.4.0",
+            version = "1.4.0",
+            name = "Calc v1.4.0",
+            publishedAt = "2026-12-20T12:00:00Z",
+            htmlUrl = "https://github.com/supeston/Calc/releases/tag/v1.4.0",
+            body = "### Добавлено\n- Обновление",
+            parsedNotes = dev.teffun.calc.update.ReleaseNotesParser.parse("### Добавлено\n- Обновление"),
+            apkAsset = dev.teffun.calc.update.ReleaseAsset(
+                name = "Calc-1.4.0.apk",
+                downloadUrl = "https://github.com/supeston/Calc/releases/download/v1.4.0/Calc-1.4.0.apk",
+                sizeBytes = 1_572_864L
+            )
+        )
         composeRule.setContent {
             CalcTheme {
                 val haptics = HapticEngine(LocalContext.current)
                 SettingsScreen(
                     settings = CalcSettings(),
-                    updateState = UpdateState.Available(
-                        version = "1.2.0",
-                        downloadUrl = "https://github.com/supeston/Calc/releases/download/v1.2.0/Calc-1.2.0.apk",
-                        releaseUrl = "https://github.com/supeston/Calc/releases/tag/v1.2.0",
-                        notes = "Обновление"
-                    ),
+                    updateState = UpdateState.Available(sampleRelease, sampleRelease.apkAsset!!),
                     haptics = haptics,
                     onBack = {},
+                    onOpenAbout = {},
                     onHapticScopeChange = {}, onHapticChannelChange = {},
                     onHapticStrengthChange = {}, onBypassTouchChange = {}, onDecimalSeparatorChange = {},
                     onRoundingChange = {}, onGroupingChange = {}, onSwipeToDeleteChange = {},
-                    onSaveHistoryChange = {}, onCheckUpdates = {}
+                    onSaveHistoryChange = {}
                 )
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNode(hasScrollAction()).performScrollToIndex(2)
+        composeRule.onNode(hasScrollAction()).performScrollToIndex(3)
         composeRule.waitForIdle()
         composeRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/07b_settings_update_avail.png")
     }

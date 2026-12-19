@@ -1,6 +1,7 @@
 package dev.teffun.calc.ui
 
 import android.app.Application
+import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.teffun.calc.BuildConfig
@@ -17,13 +18,27 @@ import dev.teffun.calc.engine.RawGlyph
 import dev.teffun.calc.engine.RepeatOperation
 import dev.teffun.calc.engine.RoundingOption
 import dev.teffun.calc.haptics.HapticEngine
+import dev.teffun.calc.update.ApkInstaller
+import dev.teffun.calc.update.DownloadOutcome
+import dev.teffun.calc.update.InstallCallbackEvent
+import dev.teffun.calc.update.InstallEvents
+import dev.teffun.calc.update.InstallOutcome
+import dev.teffun.calc.update.ReleaseFeedState
+import dev.teffun.calc.update.ReleaseInfo
+import dev.teffun.calc.update.ReleasesFetchResult
 import dev.teffun.calc.update.UpdateChecker
+import dev.teffun.calc.update.UpdateErrorReason
 import dev.teffun.calc.update.UpdateState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.math.BigDecimal
 
 data class ResultPrefix(
@@ -50,6 +65,7 @@ data class CalcUiState(
     val settings: CalcSettings = CalcSettings(),
     val history: List<HistoryEntry> = emptyList(),
     val updateState: UpdateState = UpdateState.Idle,
+    val releasesState: ReleaseFeedState = ReleaseFeedState.Idle,
     val copyNoticeTick: Int = 0
 ) {
     val rawExpression: String
@@ -69,6 +85,12 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(CalcUiState())
     val state: StateFlow<CalcUiState> = _state.asStateFlow()
 
+    private val _pendingInstallIntent = MutableSharedFlow<Intent>(extraBufferCapacity = 2)
+    val pendingInstallIntent: SharedFlow<Intent> = _pendingInstallIntent.asSharedFlow()
+
+    private var downloadJob: Job? = null
+    private var activeUpdateRelease: ReleaseInfo? = null
+
     private var nextTokenId = 1L
     private var lastRepeatOp: RepeatOperation? = null
     private var lastResultValue: BigDecimal? = null
@@ -84,6 +106,11 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             store.historyFlow.collect { entries ->
                 _state.update { it.copy(history = entries) }
+            }
+        }
+        viewModelScope.launch {
+            InstallEvents.events.collect { event ->
+                handleInstallEvent(event)
             }
         }
     }
@@ -463,12 +490,254 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     fun setSwipeToDelete(enabled: Boolean) = updateSetting { it.copy(swipeToDelete = enabled) }
     fun setSaveHistory(enabled: Boolean) = updateSetting { it.copy(saveHistory = enabled) }
 
+    fun loadReleasesIfNeeded() {
+        val currentFeed = _state.value.releasesState
+        if (currentFeed is ReleaseFeedState.Loading || currentFeed is ReleaseFeedState.Loaded) return
+        fetchReleases(updateCheckStatus = false)
+    }
+
+    fun retryReleases() {
+        fetchReleases(updateCheckStatus = false)
+    }
+
     fun checkForUpdates() {
-        if (_state.value.updateState is UpdateState.Checking) return
-        _state.update { it.copy(updateState = UpdateState.Checking) }
+        val current = _state.value.updateState
+        if (current is UpdateState.Checking ||
+            current is UpdateState.Downloading ||
+            current is UpdateState.Installing
+        ) return
+        fetchReleases(updateCheckStatus = true)
+    }
+
+    private fun fetchReleases(updateCheckStatus: Boolean) {
+        if (updateCheckStatus) {
+            _state.update {
+                it.copy(
+                    updateState = UpdateState.Checking,
+                    releasesState = if (it.releasesState is ReleaseFeedState.Loaded) it.releasesState else ReleaseFeedState.Loading
+                )
+            }
+        } else {
+            _state.update { it.copy(releasesState = ReleaseFeedState.Loading) }
+        }
         viewModelScope.launch {
-            val result = UpdateChecker.checkLatest(BuildConfig.VERSION_NAME)
-            _state.update { it.copy(updateState = result) }
+            when (val result = UpdateChecker.fetchReleases(BuildConfig.VERSION_NAME)) {
+                is ReleasesFetchResult.Success -> {
+                    val evaluated = UpdateChecker.evaluateLatestUpdate(result.releases, BuildConfig.VERSION_NAME)
+                    _state.update { current ->
+                        val nextUpdateState = when {
+                            updateCheckStatus -> evaluated
+                            current.updateState is UpdateState.Idle -> evaluated
+                            else -> current.updateState
+                        }
+                        current.copy(
+                            releasesState = ReleaseFeedState.Loaded(result.releases),
+                            updateState = nextUpdateState
+                        )
+                    }
+                }
+                is ReleasesFetchResult.Failure -> {
+                    _state.update { current ->
+                        current.copy(
+                            releasesState = ReleaseFeedState.Error(result.reason, result.httpCode),
+                            updateState = if (updateCheckStatus) {
+                                UpdateState.Error(result.reason, result.httpCode)
+                            } else {
+                                current.updateState
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownload(release: ReleaseInfo) {
+        val asset = release.apkAsset ?: run {
+            _state.update { it.copy(updateState = UpdateState.Error(UpdateErrorReason.NO_APK_ASSET, retryTarget = release)) }
+            return
+        }
+        if (downloadJob?.isActive == true) return
+        activeUpdateRelease = release
+
+        val app = getApplication<Application>()
+        val cached = ApkInstaller.findValidCachedApk(app, asset)
+        if (cached != null) {
+            proceedToInstall(release, asset, cached)
+            return
+        }
+
+        _state.update {
+            it.copy(
+                updateState = UpdateState.Downloading(
+                    release = release,
+                    apkAsset = asset,
+                    bytesDownloaded = 0L,
+                    totalBytes = asset.sizeBytes,
+                    progress = UpdateChecker.downloadProgress(0L, asset.sizeBytes)
+                )
+            )
+        }
+
+        downloadJob = viewModelScope.launch {
+            val outcome = ApkInstaller.downloadApk(
+                context = app,
+                asset = asset,
+                userAgent = "Calc/${BuildConfig.VERSION_NAME}",
+                onProgress = { downloaded, total, progress ->
+                    _state.update { current ->
+                        if (current.updateState is UpdateState.Downloading) {
+                            current.copy(
+                                updateState = UpdateState.Downloading(
+                                    release = release,
+                                    apkAsset = asset,
+                                    bytesDownloaded = downloaded,
+                                    totalBytes = total,
+                                    progress = progress
+                                )
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                }
+            )
+            when (outcome) {
+                is DownloadOutcome.Success -> proceedToInstall(release, asset, outcome.file)
+                DownloadOutcome.Cancelled -> {
+                    _state.update { it.copy(updateState = UpdateState.Available(release, asset)) }
+                }
+                is DownloadOutcome.Error -> {
+                    _state.update {
+                        it.copy(
+                            updateState = UpdateState.Error(
+                                reason = outcome.reason,
+                                httpCode = outcome.httpCode,
+                                detail = outcome.detail,
+                                retryTarget = release
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        val release = activeUpdateRelease
+        val asset = release?.apkAsset
+        if (release != null && asset != null) {
+            _state.update { it.copy(updateState = UpdateState.Available(release, asset)) }
+        }
+    }
+
+    fun installReadyUpdate() {
+        val current = _state.value.updateState
+        if (current is UpdateState.ReadyToInstall) {
+            proceedToInstall(current.release, current.apkAsset, File(current.apkFilePath))
+        }
+    }
+
+    fun retryUpdate() {
+        val current = _state.value.updateState
+        val target = (current as? UpdateState.Error)?.retryTarget ?: activeUpdateRelease
+        if (target != null && target.apkAsset != null) {
+            startUpdateDownload(target)
+        } else {
+            checkForUpdates()
+        }
+    }
+
+    fun onAppResumed() {
+        val current = _state.value.updateState
+        if (current is UpdateState.PermissionRequired) {
+            val app = getApplication<Application>()
+            if (ApkInstaller.canRequestPackageInstalls(app)) {
+                val apkFile = File(current.apkFilePath)
+                if (apkFile.isFile) {
+                    proceedToInstall(current.release, current.apkAsset, apkFile)
+                } else {
+                    startUpdateDownload(current.release)
+                }
+            }
+        }
+    }
+
+    private fun proceedToInstall(
+        release: ReleaseInfo,
+        asset: dev.teffun.calc.update.ReleaseAsset,
+        apkFile: File
+    ) {
+        val app = getApplication<Application>()
+        if (!ApkInstaller.canRequestPackageInstalls(app)) {
+            _state.update {
+                it.copy(updateState = UpdateState.PermissionRequired(release, asset, apkFile.absolutePath))
+            }
+            return
+        }
+        _state.update { it.copy(updateState = UpdateState.Installing(release, asset)) }
+        viewModelScope.launch {
+            when (val outcome = ApkInstaller.installApk(app, apkFile)) {
+                InstallOutcome.Started -> Unit
+                InstallOutcome.PermissionRequired -> {
+                    _state.update {
+                        it.copy(updateState = UpdateState.PermissionRequired(release, asset, apkFile.absolutePath))
+                    }
+                }
+                is InstallOutcome.Error -> {
+                    _state.update {
+                        it.copy(
+                            updateState = UpdateState.Error(
+                                reason = outcome.reason,
+                                detail = outcome.detail,
+                                retryTarget = release
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleInstallEvent(event: InstallCallbackEvent) {
+        val release = activeUpdateRelease
+        val asset = release?.apkAsset
+        when (event) {
+            is InstallCallbackEvent.PendingUserAction -> {
+                _pendingInstallIntent.tryEmit(event.intent)
+            }
+            InstallCallbackEvent.Success -> {
+                val app = getApplication<Application>()
+                ApkInstaller.cleanupStaleApks(ApkInstaller.updatesCacheDir(app))
+                _state.update { it.copy(updateState = UpdateState.UpToDate(BuildConfig.VERSION_NAME)) }
+            }
+            is InstallCallbackEvent.Aborted -> {
+                if (release != null && asset != null) {
+                    val app = getApplication<Application>()
+                    val cached = ApkInstaller.findValidCachedApk(app, asset)
+                    val next = if (cached != null) {
+                        UpdateState.ReadyToInstall(release, asset, cached.absolutePath)
+                    } else {
+                        UpdateState.Error(UpdateErrorReason.INSTALL_ABORTED, detail = event.message, retryTarget = release)
+                    }
+                    _state.update { it.copy(updateState = next) }
+                } else {
+                    _state.update { it.copy(updateState = UpdateState.Error(UpdateErrorReason.INSTALL_ABORTED)) }
+                }
+            }
+            is InstallCallbackEvent.Failure -> {
+                _state.update {
+                    it.copy(
+                        updateState = UpdateState.Error(
+                            reason = event.reason,
+                            detail = event.message,
+                            retryTarget = release
+                        )
+                    )
+                }
+            }
         }
     }
 

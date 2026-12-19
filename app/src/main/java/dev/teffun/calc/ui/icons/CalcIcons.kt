@@ -212,6 +212,107 @@ object CalcIcons {
         }
     }
 
+    val ChevronRight: ImageVector by lazy {
+        strokeIcon("ChevronRight") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9.5f, 6.5f)
+                lineTo(15f, 12f)
+                lineTo(9.5f, 17.5f)
+            }
+        }
+    }
+
+    val Close: ImageVector by lazy {
+        strokeIcon("Close") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(7f, 7f)
+                lineTo(17f, 17f)
+                moveTo(17f, 7f)
+                lineTo(7f, 17f)
+            }
+        }
+    }
+
+    val Plus: ImageVector by lazy {
+        strokeIcon("Plus") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 6f)
+                lineTo(12f, 18f)
+                moveTo(6f, 12f)
+                lineTo(18f, 12f)
+            }
+        }
+    }
+
+    val Minus: ImageVector by lazy {
+        strokeIcon("Minus") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6.5f, 12f)
+                lineTo(17.5f, 12f)
+            }
+        }
+    }
+
+    val Swap: ImageVector by lazy {
+        strokeIcon("Swap") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6.5f, 9f)
+                lineTo(17.5f, 9f)
+                moveTo(14.5f, 6f)
+                lineTo(17.5f, 9f)
+                lineTo(14.5f, 12f)
+                moveTo(17.5f, 15.5f)
+                lineTo(6.5f, 15.5f)
+                moveTo(9.5f, 12.5f)
+                lineTo(6.5f, 15.5f)
+                lineTo(9.5f, 18.5f)
+            }
+        }
+    }
+
+    val AlertCircle: ImageVector by lazy {
+        strokeIcon("AlertCircle") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 3.5f)
+                arcTo(8.5f, 8.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 12.01f, 3.5f)
+                moveTo(12f, 8f)
+                lineTo(12f, 12.8f)
+                moveTo(12f, 16.2f)
+                lineTo(12f, 16.4f)
+            }
+        }
+    }
+
     private fun polarPoint(cx: Float, cy: Float, radius: Float, degrees: Double): Pair<Float, Float> {
         val rad = Math.toRadians(degrees)
         return (cx + radius * cos(rad).toFloat()) to (cy + radius * sin(rad).toFloat())

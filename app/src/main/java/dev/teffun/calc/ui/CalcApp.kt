@@ -3,6 +3,7 @@ package dev.teffun.calc.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.spring
@@ -13,8 +14,11 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,24 +26,65 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.teffun.calc.R
 import dev.teffun.calc.ui.components.HistorySheet
+import dev.teffun.calc.ui.screens.AboutScreen
 import dev.teffun.calc.ui.screens.CalculatorScreen
 import dev.teffun.calc.ui.screens.SettingsScreen
 import dev.teffun.calc.ui.theme.CalcPalette
 import dev.teffun.calc.ui.theme.CalcTheme
+import dev.teffun.calc.update.ApkInstaller
 
-private enum class AppRoute { CALCULATOR, SETTINGS }
+private enum class AppRoute(val depth: Int) {
+    CALCULATOR(0),
+    SETTINGS(1),
+    ABOUT(2)
+}
 
 @Composable
 fun CalcApp(vm: CalcViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val clipboardLabel = stringResource(R.string.clipboard_label)
     var route by remember { mutableStateOf(AppRoute.CALCULATOR) }
     var showHistory by remember { mutableStateOf(false) }
+    val settingsListState = rememberLazyListState()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(vm, context) {
+        vm.pendingInstallIntent.collect { confirmIntent ->
+            try {
+                context.startActivity(confirmIntent)
+            } catch (_: Exception) {
+                try {
+                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(confirmIntent)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(route) {
+        if (route == AppRoute.ABOUT) {
+            vm.loadReleasesIfNeeded()
+        }
+    }
 
     CalcTheme {
         Surface(
@@ -49,7 +94,7 @@ fun CalcApp(vm: CalcViewModel = viewModel()) {
             AnimatedContent(
                 targetState = route,
                 transitionSpec = {
-                    val forward = targetState == AppRoute.SETTINGS
+                    val forward = targetState.depth > initialState.depth
                     val enter = slideInHorizontally(
                         animationSpec = spring(stiffness = 520f, dampingRatio = 0.86f)
                     ) { full -> if (forward) full / 4 else -full / 4 } + fadeIn(tween(180))
@@ -89,6 +134,7 @@ fun CalcApp(vm: CalcViewModel = viewModel()) {
                             updateState = state.updateState,
                             haptics = vm.haptics,
                             onBack = { route = AppRoute.CALCULATOR },
+                            onOpenAbout = { route = AppRoute.ABOUT },
                             onHapticScopeChange = vm::setHapticScope,
                             onHapticChannelChange = vm::setHapticChannel,
                             onHapticStrengthChange = vm::setHapticStrength,
@@ -98,7 +144,29 @@ fun CalcApp(vm: CalcViewModel = viewModel()) {
                             onGroupingChange = vm::setGrouping,
                             onSwipeToDeleteChange = vm::setSwipeToDelete,
                             onSaveHistoryChange = vm::setSaveHistory,
-                            onCheckUpdates = vm::checkForUpdates
+                            listState = settingsListState
+                        )
+                    }
+                    AppRoute.ABOUT -> {
+                        BackHandler { route = AppRoute.SETTINGS }
+                        AboutScreen(
+                            settings = state.settings,
+                            updateState = state.updateState,
+                            releasesState = state.releasesState,
+                            haptics = vm.haptics,
+                            onBack = { route = AppRoute.SETTINGS },
+                            onCheckUpdates = vm::checkForUpdates,
+                            onDownloadUpdate = vm::startUpdateDownload,
+                            onCancelDownload = vm::cancelUpdateDownload,
+                            onOpenInstallPermission = {
+                                try {
+                                    context.startActivity(ApkInstaller.createUnknownSourcesIntent(context))
+                                } catch (_: Exception) {
+                                }
+                            },
+                            onInstallReady = vm::installReadyUpdate,
+                            onRetryUpdate = vm::retryUpdate,
+                            onRetryReleases = vm::retryReleases
                         )
                     }
                 }
