@@ -95,6 +95,7 @@ fun ExpressiveDisplay(
 
     val delete by rememberUpdatedState(onSwipeDelete)
     var dragAccum by remember { mutableFloatStateOf(0f) }
+    var deletedInDrag by remember { mutableStateOf(false) }
     val swipeThresholdPx = with(density) { 46.dp.toPx() }
 
     val borderBrush = Brush.verticalGradient(
@@ -120,12 +121,24 @@ fun ExpressiveDisplay(
                 if (swipeToDelete) {
                     Modifier.pointerInput(state.isEmpty) {
                         detectHorizontalDragGestures(
-                            onDragStart = { dragAccum = 0f },
+                            onDragStart = {
+                                dragAccum = 0f
+                                deletedInDrag = false
+                            },
+                            onDragEnd = {
+                                dragAccum = 0f
+                                deletedInDrag = false
+                            },
+                            onDragCancel = {
+                                dragAccum = 0f
+                                deletedInDrag = false
+                            },
                             onHorizontalDrag = { change, dragAmount ->
-                                if (state.isEmpty) return@detectHorizontalDragGestures
+                                if (state.isEmpty || deletedInDrag) return@detectHorizontalDragGestures
                                 change.consume()
                                 dragAccum += dragAmount
                                 if (dragAccum <= -swipeThresholdPx) {
+                                    deletedInDrag = true
                                     dragAccum = 0f
                                     delete()
                                 }

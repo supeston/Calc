@@ -297,22 +297,41 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     fun onBackspace() {
         _state.update { current ->
             if (current.tokens.isEmpty()) return@update current
+            lastRepeatOp = null
+            lastResultValue = null
             if (current.justEvaluated) {
-                lastRepeatOp = null
-                lastResultValue = null
+                val displayed = current.formattedExpression
+                val isError = current.previewOutcome is EvalOutcome.Error
+                val isScientific = '×' in displayed || 'E' in displayed || 'e' in displayed
+                val editableRaw = if (isError || isScientific) null else ExpressionEngine.rawFromDisplay(displayed)
+                if (editableRaw.isNullOrEmpty() || editableRaw.length == 1) {
+                    return@update recompute(
+                        current.copy(
+                            tokens = emptyList(),
+                            resultPrefix = null,
+                            previousExpression = null,
+                            previewOutcome = EvalOutcome.Empty,
+                            justEvaluated = false,
+                            lastRoundedFlag = false,
+                            clearTick = current.clearTick + 1,
+                            editTick = current.editTick + 1
+                        )
+                    )
+                }
+                val promotedRaw = editableRaw.dropLast(1)
+                val nextTokens = promotedRaw.map { RawGlyph(nextId(), it) }
                 return@update recompute(
                     current.copy(
-                        tokens = emptyList(),
+                        tokens = nextTokens,
+                        resultPrefix = null,
                         previousExpression = null,
+                        previewOutcome = EvalOutcome.Empty,
                         justEvaluated = false,
                         lastRoundedFlag = false,
-                        clearTick = current.clearTick + 1,
                         editTick = current.editTick + 1
                     )
                 )
             }
-            lastRepeatOp = null
-            lastResultValue = null
             recompute(
                 current.copy(
                     tokens = current.tokens.dropLast(1),
