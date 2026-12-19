@@ -60,6 +60,7 @@ data class CalcUiState(
     val lastRoundedFlag: Boolean = false,
     val commitTick: Int = 0,
     val clearTick: Int = 0,
+    val restoreTick: Int = 0,
     val editTick: Int = 0,
     val operatorSwapTick: Int = 0,
     val settings: CalcSettings = CalcSettings(),
@@ -482,6 +483,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                         "$label ="
                     } else null,
                     justEvaluated = useResultOnly,
+                    restoreTick = current.restoreTick + 1,
                     lastRoundedFlag = useResultOnly && entry.isRounded,
                     commitTick = current.commitTick + 1,
                     editTick = current.editTick + 1

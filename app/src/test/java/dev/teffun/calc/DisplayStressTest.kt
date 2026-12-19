@@ -56,6 +56,74 @@ class DisplayFormatTest {
 @Config(sdk = [36])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DisplayStressTest {
+    @Test fun placeValuesAndHistorySurviveRepeatedEquals() {
+        val font = DisplayFont()
+        fun result(text: String, history: String) =
+            font.scene(DisplayContent(text, history, "", false, false, true, 0))
+        for (suffix in listOf(" + 5 =", " − 12 =", " × 48 =", " ÷ 2 =", " − 15% =")) {
+            val before = result("1 574", "1 569$suffix")
+            val after = result("1 579", "1 574$suffix")
+            val motion = DisplayMotion(font, before, after)
+            for (ms in 1 until motion.duration) {
+                val frame = motion.at(ms.toFloat())
+                assertEquals(before.main.y, frame.main.y)
+                assertEquals(before.main.em, frame.main.em)
+                assertEquals(0f, frame.main.caret)
+                assertEquals(before.main.run.cells.take(3), frame.main.run.cells.take(3))
+                assertEquals(before.upper.run.cells.drop(4), frame.upper.run.cells.drop(4))
+                val last = frame.main.run.cells.last()
+                assertEquals("4", last.previous?.text)
+                assertEquals("9", last.mark.text)
+                assertEquals(-0.28f, last.travel)
+            }
+            val rapid = DisplayMotion(font, before, after, rapid = true)
+            for (ms in 1 until rapid.duration) {
+                val frame = rapid.at(ms.toFloat())
+                assertTrue((frame.main.run.cells + frame.upper.run.cells).all {
+                    it.previous == null && it.travel == 0f
+                })
+            }
+        }
+        val from = result("−12,34", "")
+        val to = result("112,31", "")
+        val decimal = DisplayMotion(font, from, to).at(60f).main.run.cells
+        assertEquals(from.main.run.cells.drop(1).dropLast(1), decimal.drop(2).dropLast(1))
+        assertEquals(0.28f, decimal.last().travel)
+        assertEquals(font.mark('4').advance, font.mark('1').advance)
+        val grow = DisplayMotion(font, result("120", ""), result("1 200", "")).at(60f)
+        assertTrue(grow.main.run.cells.take(3).all { it.previous == null && it.visible == 1f })
+        assertTrue(grow.main.run.cells.last().visible in 0.01f..0.99f)
+    }
+
+    @Test fun scientificSlotsAreSeparateFromTheMantissaAndTheOperator() {
+        val font = DisplayFont()
+        fun result(exp: String) = font.scene(DisplayContent(
+            "1.575317×10$exp", "1.575317×10$exp × 1 000 =", "", false, true, true, 0
+        ))
+        for ((i, digit) in "⁰¹²³⁴⁵⁶⁷⁸⁹".withIndex()) {
+            assertEquals(i.toString(), font.mark(digit).glyph)
+            assertEquals(font.mark('⁹').advance, font.mark(digit).advance)
+            assertEquals(font.mark('⁹').baseline, font.mark(digit).baseline)
+        }
+        val before = result("⁹¹")
+        val after = result("⁹⁴")
+        val motion = DisplayMotion(font, before, after)
+        for (ms in 1 until motion.duration) {
+            val frame = motion.at(ms.toFloat())
+            assertEquals(1f, frame.main.approx)
+            for (line in listOf(frame.main, frame.upper)) {
+                val changed = line.run.cells.single { it.previous != null }
+                assertEquals("¹", changed.previous?.text)
+                assertEquals("⁴", changed.mark.text)
+                assertTrue(line.run.cells.all { it.visible == 1f })
+            }
+        }
+        val plain = font.scene(DisplayContent("123", "", "", false, false, true, 0))
+        val boundary = DisplayMotion(font, plain, before).at(40f).main
+        assertEquals(plain.main.run, boundary.outgoing?.run)
+        assertEquals(before.main.run, boundary.run)
+    }
+
     @Test fun vmBackspaceAndOperatorSwap() {
         val vm = CalcViewModel(ApplicationProvider.getApplicationContext())
         repeat(5) {

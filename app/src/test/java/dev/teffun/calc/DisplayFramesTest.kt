@@ -1,10 +1,13 @@
 package dev.teffun.calc
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
@@ -31,11 +34,58 @@ class DisplayFramesTest {
 
     @Test fun standard() = exercise(412)
 
+    @Test fun transitions() = exercise(412, transitions = true)
+
     @Test
     @Config(qualifiers = "ru-rRU-w360dp-h780dp-420dpi")
     fun compact() = exercise(360)
 
-    private fun exercise(width: Int) {
+    @Test fun highPowers() {
+        val clock = rule.mainClock
+        clock.autoAdvance = false
+        val model = CalcViewModel(ApplicationProvider.getApplicationContext())
+        "1575317".forEach(model::onDigit)
+        model.onOperator('×')
+        "10".forEach(model::onDigit)
+        repeat(84) { model.onEquals() }
+        var state by mutableStateOf(model.state.value)
+        rule.setContent {
+            CalcTheme {
+                ExpressiveDisplay(state, true, {}, {}, model::onBackspace, {}, Modifier.height(268.dp))
+            }
+        }
+        clock.advanceTimeByFrame()
+        val digits = mutableListOf<Bitmap>()
+        for (power in 90..99) {
+            rule.runOnIdle {
+                if (power == 99) {
+                    model.onOperator('÷')
+                    "10".forEach(model::onDigit)
+                }
+                model.onEquals()
+                state = model.state.value
+            }
+            rule.waitForIdle()
+            clock.advanceTimeByFrame()
+            clock.advanceTimeByFrame()
+            clock.advanceTimeBy(320)
+            rule.waitForIdle()
+            val exponent = "⁹" + "⁰¹²³⁴⁵⁶⁷⁸⁹"[power - 90]
+            val op = if (power == 99) "÷" else "×"
+            assertEquals("1.575317×10$exponent $op 10 =", state.previousExpression)
+            rule.onRoot().captureRoboImage(filePath = "build/display-frames/powers/$power.png")
+            // At 420dpi the two raised digits occupy x=852..884 on the history baseline.
+            val bitmap = rule.onRoot().captureToImage().asAndroidBitmap()
+            val tens = Bitmap.createBitmap(bitmap, 853, 230, 14, 27)
+            val units = Bitmap.createBitmap(bitmap, 869, 230, 14, 27)
+            if (power == 90) digits.add(tens)
+            assertTrue("tens changed at $power", digits.first().sameAs(tens))
+            assertTrue("repeated units at $power", digits.drop(1).none { it.sameAs(units) })
+            digits.add(units)
+        }
+    }
+
+    private fun exercise(width: Int, transitions: Boolean = false) {
         val clock = rule.mainClock
         clock.autoAdvance = false
         val model = CalcViewModel(ApplicationProvider.getApplicationContext())
@@ -46,14 +96,23 @@ class DisplayFramesTest {
             }
         }
         clock.advanceTimeByFrame()
-        fun sample(name: String, times: List<Long> = listOf(0, 40, 80, 140, 250, 320)) {
+        val timesToCheck = if (transitions) listOf(0L, 40, 80, 140, 240) else listOf(0L, 40, 80, 140, 240, 250, 320)
+        fun sample(name: String, times: List<Long> = timesToCheck, still: Boolean = false) {
             val origin = clock.currentTime
+            var first: Bitmap? = null
             for (time in times) {
                 val remaining = origin + time - clock.currentTime
-                if (remaining > 0) clock.advanceTimeBy(remaining)
+                if (remaining > 0) clock.advanceTimeBy(remaining, ignoreFrameDuration = true)
                 val elapsed = clock.currentTime - origin
+                assertEquals(time, elapsed)
                 rule.waitForIdle()
                 rule.onRoot().captureRoboImage(filePath = "build/display-frames/$width/$name-$elapsed.png")
+                if (still) {
+                    val image = rule.onRoot().captureToImage().asAndroidBitmap()
+                    val primary = Bitmap.createBitmap(image, 54, 305, image.width - 133, 218)
+                    if (first == null) first = primary
+                    assertTrue("$name moved at $time", primary.sameAs(first))
+                }
             }
         }
         fun update(action: CalcViewModel.() -> Unit) {
@@ -69,6 +128,96 @@ class DisplayFramesTest {
             update(action)
             clock.advanceTimeBy(340)
             rule.waitForIdle()
+        }
+
+        if (transitions) {
+            fun CalcViewModel.type(input: String) = input.forEach {
+                when (it) {
+                    in '0'..'9' -> onDigit(it)
+                    '.' -> onDecimal()
+                    '(', ')' -> onParen(it)
+                    '%' -> onPercent()
+                    '=' -> onEquals()
+                    else -> onOperator(it)
+                }
+            }
+            fun runCase(name: String, before: String, input: String, still: Boolean = false) {
+                settle { onClear(); type(before) }
+                update { type(input) }
+                sample(name, still = still)
+            }
+            runCase("plain", "42", "=", true)
+            for ((i, op) in listOf("", "+0", "−0", "×1", "÷1").withIndex()) {
+                if (op.isNotEmpty()) runCase("first$i", "42$op", "=")
+                update { onEquals() }
+                sample("noop$i", still = true)
+            }
+            settle { onClear(); type("14×48"); repeat(58) { onEquals() } }
+            update { onEquals() }
+            assertTrue(state.previewOutcome is EvalOutcome.Error)
+            sample("overflow", still = true)
+            runCase("promote", "14×48", "=")
+            runCase("partial", "1569+5=", "=")
+            runCase("minus", "1598−12=", "=")
+            runCase("grow", "12×10=", "=")
+            runCase("shrink", "12000÷10=", "=")
+            runCase("negative", "5−8", "=")
+            runCase("flip", "13−8=", "=")
+            runCase("positive", "−13+10=", "=")
+            runCase("percent", "200−15", "%")
+            update { onEquals() }
+            sample("percentSolve")
+            runCase("percentProduct", "200×15", "%")
+            runCase("percentOnly", "50%", "=")
+            update { onEquals() }
+            sample("percentAgain", still = true)
+            runCase("percentSubtract", "100−20%", "=")
+            runCase("approx", "1÷", "3")
+            runCase("editPreview", "1574+5", "0")
+            runCase("enter", "12", "+")
+            for ((i, op) in "−×÷".withIndex()) {
+                update { onOperator(op) }
+                sample("swap$i")
+            }
+            for ((i, op) in "+−×÷%".withIndex()) runCase("resume$i", "14×48=", op.toString())
+            update { onEquals() }
+            clock.advanceTimeBy(300)
+            update { onBackspace() }
+            sample("backspace")
+            for ((i, ch) in "6.(".withIndex()) runCase("fresh$i", "14×48=", ch.toString())
+            runCase("paren", "(12+3", ")")
+            update { onBackspace() }
+            sample("unparen")
+            runCase("fold", "9".repeat(24), "9")
+            update { onBackspace() }
+            sample("unfold")
+            runCase("scale", "123456789", "0")
+            runCase("toSci", "184499573604.5×10=", "=")
+            runCase("fromSci", "184499573604500÷10=", "=")
+            settle { onClear(); type("15.753174×1000"); repeat(21) { onEquals() } }
+            assertEquals("1.575317×10⁶⁴", state.formattedExpression)
+            for (power in 64..97 step 3) {
+                update { onEquals() }
+                if (power in listOf(64, 91, 94)) sample("power$power")
+                else clock.advanceTimeBy(300)
+            }
+            update { onClear() }
+            sample("clearAll")
+            settle { type("14×48=") }
+            val entry = state.history.first()
+            settle { type("86+7=") }
+            update { onRestoreHistory(entry, true) }
+            sample("restore")
+            update { onRestoreHistory(entry, false) }
+            sample("restoreExpression")
+            settle { onClear(); type("14×48=") }
+            repeat(5) {
+                update { onEquals() }
+                sample("burst$it", listOf(0, 40, 80))
+            }
+            update { onEquals() }
+            sample("burstEnd")
+            return
         }
 
         sample("idle", listOf(0, 740, 960, 1250, 1460))

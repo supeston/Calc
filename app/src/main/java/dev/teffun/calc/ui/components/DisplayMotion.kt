@@ -2,12 +2,11 @@ package dev.teffun.calc.ui.components
 
 import android.graphics.Paint
 import android.graphics.Rect
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import dev.teffun.calc.engine.ExpressionEngine
 import dev.teffun.calc.ui.theme.CalcPalette
-import kotlin.math.min
+import kotlin.math.exp
 
 internal data class DisplayContent(
     val expression: String,
@@ -17,8 +16,13 @@ internal data class DisplayContent(
     val rounded: Boolean,
     val committed: Boolean,
     val edit: Int,
-    val firstTokenId: Long? = null
+    val firstTokenId: Long? = null,
+    val restoreTick: Int = 0,
+    val clearTick: Int = 0
 )
+
+private const val SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+private const val OPERATORS = "+−×÷"
 
 // All advances, including the ink overhang of fallback fonts, use the same design size.
 internal class DisplayFont {
@@ -29,12 +33,35 @@ internal class DisplayFont {
     }
     private val bounds = Rect()
     private val cache = mutableMapOf<Char, Mark>()
-    fun mark(ch: Char): Mark = cache.getOrPut(ch) {
-        val text = ch.toString()
+    private val digitWidth = ('0'..'9').maxOf { measure(it.toString()).advance }
+    private val operatorWidth = OPERATORS.maxOf { measure(it.toString()).advance }
+
+    private fun measure(text: String): Mark {
         paint.getTextBounds(text, 0, 1, bounds)
         val inset = maxOf(0, -bounds.left).toFloat()
-        Mark(text, inset + maxOf(paint.measureText(text), bounds.right.toFloat()),
+        return Mark(text, inset + maxOf(paint.measureText(text), bounds.right.toFloat()),
             inset, bounds.exactCenterY(), bounds.height().toFloat())
+    }
+
+    fun mark(ch: Char): Mark = cache.getOrPut(ch) {
+        // Use the same tabular digits for both sizes. Unicode superscripts can come
+        // from different fallback fonts, even within one two-digit exponent.
+        val raised = ch in SUPERSCRIPTS || ch == '⁻'
+        val glyph = when (ch) {
+            in SUPERSCRIPTS -> '0' + SUPERSCRIPTS.indexOf(ch)
+            '⁻' -> '−'
+            else -> ch
+        }
+        val raw = measure(glyph.toString())
+        val width = when {
+            glyph.isDigit() -> digitWidth
+            glyph in OPERATORS -> operatorWidth
+            else -> raw.advance
+        }
+        val scale = if (raised) 0.59f else 1f
+        val baseline = if (raised) -paint.textSize * 0.31f else 0f
+        Mark(ch.toString(), width * scale, (raw.inset + (width - raw.advance) / 2) * scale,
+            raw.center * scale + baseline, raw.height * scale, raw.text, scale, baseline)
     }
 
     fun line(text: String): Run {
@@ -55,11 +82,23 @@ internal class DisplayFont {
 }
 
 internal data class Mark(
-    val text: String, val advance: Float, val inset: Float, val center: Float, val height: Float
-)
+    val text: String, val advance: Float, val inset: Float, val center: Float, val height: Float,
+    val glyph: String = text, val scale: Float = 1f, val baseline: Float = 0f
+) {
+    val char get() = text.single()
+}
 
-internal data class Cell(val mark: Mark, val gap: Float, val visible: Float = 1f) {
-    val width get() = gap + visible * mark.advance
+internal data class Cell(
+    val mark: Mark,
+    val gap: Float,
+    val visible: Float = 1f,
+    val previous: Mark? = null,
+    val blend: Float = 1f,
+    val ink: Float = 1f,
+    val travel: Float = 0f,
+    val advance: Float = mark.advance
+) {
+    val width get() = gap + visible * advance
 }
 
 internal data class Run(val text: String, val cells: List<Cell>)
@@ -72,10 +111,11 @@ internal data class Line(
     val em: Float,
     val color: Color,
     val caret: Float = 0f,
-    val approx: Boolean = false,
+    val approx: Float = 0f,
     val opacity: Float = 1f,
     val editable: Boolean = false,
-    val emphasis: Float = 1f
+    val inset: Float = 3f,
+    val outgoing: Line? = null
 )
 
 internal data class Scene(
@@ -83,166 +123,218 @@ internal data class Scene(
     val main: Line,
     val lower: Line,
     val committed: Boolean,
-    val pen: Float = 1f,
-    val penOffset: Float = 0f,
-    val reset: Float = 0f,
-    val firstTokenId: Long? = null
+    val firstTokenId: Long?,
+    val restoreTick: Int,
+    val clearTick: Int,
+    val pen: Float = 1f
 )
 
 private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
-private val glide = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
-private val lift = CubicBezierEasing(0.32f, 0f, 0.12f, 1f)
 
-internal fun DisplayFont.scene(content: DisplayContent): Scene {
+// Normalized step response of a critically damped spring.
+private fun settle(t: Float): Float {
+    val x = 7f * t.coerceIn(0f, 1f)
+    return (1f - (1f + x) * exp(-x)) / (1f - 8f * exp(-7f))
+}
+
+internal fun DisplayFont.scene(content: DisplayContent, previous: Scene? = null): Scene {
     val result = content.committed
+    val primaryColor = when {
+        !result -> CalcPalette.TextPrimary
+        previous != null && previous.main.run.text == content.expression &&
+            previous.restoreTick == content.restoreTick -> previous.main.color
+        else -> Color.White
+    }
     return Scene(
         upper = Line(line(content.history), 14f, 18f, CalcPalette.TextSecondary),
-        main = Line(line(content.expression), 75f, 62f,
-            if (result) Color.White else CalcPalette.TextPrimary,
-            caret = if (result) 0f else 1f, approx = result && content.rounded, editable = !result),
+        main = Line(line(content.expression), 75f, 62f, primaryColor,
+            caret = if (result) 0f else 1f, approx = if (result && content.rounded) 1f else 0f,
+            editable = !result, inset = 10f),
         lower = Line(line(content.preview), 143f, if (content.error) 19f else 30f,
             if (content.error) CalcPalette.ErrorSoft else CalcPalette.TextSecondary,
-            approx = !result && content.rounded),
+            approx = if (!result && content.rounded) 1f else 0f),
         committed = result,
-        firstTokenId = content.firstTokenId
+        firstTokenId = content.firstTokenId,
+        restoreTick = content.restoreTick,
+        clearTick = content.clearTick
     )
 }
 
-// A separator belongs to the advance before its digit. It never enters or exits as an object.
-internal class Stroke(private val from: Run, private val to: Run) {
-    private val common = (0 until min(from.cells.size, to.cells.size))
-        .firstOrNull { from.cells[it].mark != to.cells[it].mark }
-        ?: min(from.cells.size, to.cells.size)
-    private val swap = common < from.cells.size && common < to.cells.size
-    private val replaceOperator = swap && from.cells.size == common + 1 && to.cells.size == common + 1 &&
-        ExpressionEngine.isOperator(from.cells.last().mark.text.single()) &&
-        ExpressionEngine.isOperator(to.cells.last().mark.text.single())
-    val nib = (if (from.cells.size > to.cells.size) from else to).cells.lastOrNull()?.mark
-
-    fun at(progress: Float): Run {
-        if (progress <= 0f || from == to) return from
-        if (progress >= 1f) return to
-        val deleting = if (swap) progress < 0.42f else from.cells.size > to.cells.size
-        val source = if (deleting) from else to
-        val p = when {
-            !swap -> progress
-            deleting -> progress / 0.42f
-            else -> (progress - 0.42f) / 0.58f
+private data class Slot(val old: Cell?, val new: Cell?) {
+    fun at(t: Float, rapid: Boolean): Cell {
+        val a = old ?: return new!!.copy(gap = new.gap * t, visible = t)
+        val b = new ?: return a.copy(gap = a.gap * (1f - t), visible = a.visible * (1f - t))
+        if (a == b) return b
+        val same = a.mark == b.mark
+        // Retarget a single pair, never stack several generations of fading ink.
+        val prior = if (same) a.previous else if (a.previous != null && a.blend < 0.4f) a.previous else a.mark
+        val gap = mix(a.gap, b.gap, t)
+        val visible = mix(a.visible, 1f, t)
+        val advance = mix(a.advance, b.advance, t)
+        if (rapid && prior != null && prior != b.mark) {
+            // Hand off at reduced contrast. Two generations never share a fast frame.
+            val outgoing = t < 0.36f
+            val ink = if (outgoing) mix(a.ink, 0.52f, t / 0.36f) else minOf(1f, t + 0.16f)
+            return Cell(if (outgoing) prior else b.mark, gap, visible, ink = ink, advance = advance)
         }
-        val length = source.cells.size - common
-        val exposed = length * (if (deleting) 1f - p else p)
-        val cells = ArrayList<Cell>(source.cells.size)
-        for (i in 0 until common) {
-            val a = from.cells[i]
-            val b = to.cells[i]
-            cells.add(if (a == b) a else a.copy(
-                gap = mix(a.gap, b.gap, progress), visible = mix(a.visible, b.visible, progress)
-            ))
+        val shift = when {
+            same -> a.travel
+            prior == null || !prior.glyph.single().isDigit() || !b.mark.glyph.single().isDigit() -> 0f
+            prior.glyph < b.mark.glyph -> -0.28f
+            else -> 0.28f
         }
-        for (i in common until source.cells.size) {
-            val part = (exposed - (i - common)).coerceIn(0f, 1f)
-            if (part == 0f && !replaceOperator) break
-            val cell = source.cells[i]
-            val visible = cell.visible * part
-            val gap = if (replaceOperator) {
-                mix(from.cells.last().width, to.cells.last().width, progress) - cell.mark.advance * visible
-            } else cell.gap * part
-            cells.add(Cell(cell.mark, gap.coerceAtLeast(0f), visible))
-        }
-        return Run(if (deleting) from.text else to.text, cells)
+        return b.copy(
+            gap = gap, visible = visible, ink = mix(a.ink, 1f, t),
+            previous = prior?.takeUnless { it == b.mark },
+            blend = if (same) mix(a.blend, 1f, t) else t, travel = shift,
+            advance = advance
+        )
     }
 }
 
-private fun Line.moveTo(target: Line, t: Float, text: Run = run) = Line(
+private fun MutableList<Slot>.align(a: List<Cell>, b: List<Cell>, right: Boolean = false) {
+    val count = maxOf(a.size, b.size)
+    repeat(count) { i ->
+        add(Slot(a.getOrNull(if (right) i + a.size - count else i),
+            b.getOrNull(if (right) i + b.size - count else i)))
+    }
+}
+
+private fun List<Cell>.splitBefore(test: (Char) -> Boolean): Pair<List<Cell>, List<Cell>> {
+    val cut = indexOfFirst { test(it.mark.char) }.let { if (it < 0) size else it }
+    return take(cut) to drop(cut)
+}
+
+private fun MutableList<Slot>.number(a: List<Cell>, b: List<Cell>) {
+    val (oldMantissa, oldPower) = a.splitBefore { it == '×' }
+    val (newMantissa, newPower) = b.splitBefore { it == '×' }
+    val (oldWhole, oldFraction) = oldMantissa.splitBefore { it == '.' || it == ',' }
+    val (newWhole, newFraction) = newMantissa.splitBefore { it == '.' || it == ',' }
+    val minus: (Cell) -> Boolean = { it.mark.char == '−' }
+    align(oldWhole.takeWhile(minus), newWhole.takeWhile(minus))
+    val left = oldWhole.dropWhile(minus)
+    val right = newWhole.dropWhile(minus)
+    // Multiplying or dividing an integer by a power of ten translates the existing run.
+    val shorter = minOf(left.size, right.size)
+    val longer = if (left.size > right.size) left else right
+    val trailingZeros = left.size != right.size && longer.drop(shorter).all { it.mark.char == '0' } &&
+        (0 until shorter).all { left[it].mark == right[it].mark }
+    align(left, right, right = !trailingZeros)
+    align(oldFraction, newFraction)
+    align(oldPower.take(3), newPower.take(3)) // ×10
+    val sign: (Cell) -> Boolean = { it.mark.char == '⁻' }
+    val oldExponent = oldPower.drop(3)
+    val newExponent = newPower.drop(3)
+    align(oldExponent.takeWhile(sign), newExponent.takeWhile(sign))
+    align(oldExponent.dropWhile(sign), newExponent.dropWhile(sign), right = true)
+}
+
+private fun Line.interpolate(target: Line, t: Float, text: Run = run) = Line(
     text, mix(y, target.y, t), mix(em, target.em, t), lerp(color, target.color, t),
-    mix(caret, target.caret, t), target.approx, mix(opacity, target.opacity, t), target.editable
+    mix(caret, target.caret, t), mix(approx, target.approx, t), mix(opacity, target.opacity, t),
+    target.editable, mix(inset, target.inset, t)
 )
 
-// Retarget the last presented frame. A lane owns one run, even when interrupted mid-promotion.
-internal class DisplayMotion(font: DisplayFont, private val start: Scene, val end: Scene) {
-    private val promote = end.committed && !start.committed &&
-        start.lower.run.text == end.main.run.text && start.lower.run.cells.isNotEmpty()
-    private val continuation = start.committed && (end.main.run.text.startsWith(start.main.run.text + " ") ||
-        end.main.run.text.startsWith(start.main.run.text + "%"))
-    // A fresh digit after equals can also match the prefix. Only backspace retains its token.
-    private val erasingResult = start.committed && !end.committed &&
-        start.firstTokenId != null && start.firstTokenId == end.firstTokenId &&
-        end.main.run.cells.size < start.main.run.cells.size
-    private val fadeHistory = erasingResult || (!start.committed && start.reset == 0f &&
-        start.upper.run.cells.isNotEmpty() && start.upper.opacity < 1f && end.upper.run.cells.isEmpty())
-    private val clearing = end.main.run.cells.isEmpty() && (start.committed || start.main.run.cells.size > 1)
-    private val origin = when {
-        start.reset > 0f -> end.main.copy(run = font.line(""))
-        !start.committed || continuation || erasingResult || end.main.run.text == start.main.run.text -> start.main
-        else -> end.main.copy(run = font.line(""))
+// Expression edits are positional. Results and the left operand in repeated history
+// are aligned by place value, with the right-hand operation held as a separate suffix.
+private class LineMotion(
+    private val from: Line,
+    private val to: Line,
+    numeric: Boolean = false,
+    history: Boolean = false,
+    replace: Boolean = false,
+    private val rapid: Boolean = false
+) {
+    private val a = from.run
+    private val b = to.run
+    private val suffix = if (history) a.text.substringAfter(' ', "") else ""
+    private val fade = replace ||
+        (history && (suffix.isEmpty() || suffix != b.text.substringAfter(' ', ""))) ||
+        (numeric && ("×10" in a.text) != ("×10" in b.text))
+    private val slots = buildList {
+        if (!fade && a != b) {
+            if (numeric) {
+                val tail = suffix.count { !it.isWhitespace() }
+                number(a.cells.dropLast(tail), b.cells.dropLast(tail))
+                align(a.cells.takeLast(tail), b.cells.takeLast(tail))
+            } else align(a.cells, b.cells)
+        }
     }
-    private val stroke = Stroke(origin.run, end.main.run)
-    private val solve = Stroke(start.main.run, end.upper.run)
-    private val digit = font.mark('0')
+
+    fun at(t: Float): Line {
+        if (t >= 1f || from == to) return to
+        if (b.cells.isEmpty() && !from.editable && !to.editable) {
+            return from.copy(opacity = from.opacity * (1f - t), caret = 0f)
+        }
+        if (fade || a.cells.isEmpty() && !from.editable) {
+            val crossFade = a.cells.isNotEmpty() && b.cells.isNotEmpty()
+            val outAlpha = if (crossFade) (1f - 2f * t).coerceAtLeast(0f) else 1f - t
+            val inAlpha = if (crossFade) ((t - 0.25f) * 1.6f).coerceIn(0f, 1f) else t
+            val old = from.copy(opacity = from.opacity * outAlpha, caret = 0f, outgoing = null)
+            return to.copy(
+                run = if (inAlpha == 0f && fade) Run("", emptyList()) else b,
+                opacity = inAlpha, caret = mix(from.caret, to.caret, t),
+                outgoing = old.takeIf { outAlpha > 0f && a.cells.isNotEmpty() }
+            )
+        }
+        if (t == 0f) return from
+        val run = if (a == b) b else Run(
+            if (b.cells.isEmpty()) a.text else b.text,
+            slots.map { it.at(t, rapid) }
+        )
+        return from.interpolate(to, t, run).copy(
+            outgoing = from.outgoing?.let { it.copy(opacity = it.opacity * (1f - t)) }
+        )
+    }
+}
+
+internal class DisplayMotion(
+    font: DisplayFont,
+    private val start: Scene,
+    val end: Scene,
+    rapid: Boolean = false
+) {
+    private val restored = start.restoreTick != end.restoreTick
+    private val fresh = start.committed && !end.committed && start.firstTokenId != end.firstTokenId
+    private val reset = restored || fresh || start.clearTick != end.clearTick
+    private val promote = !reset && end.committed && !start.committed &&
+        start.lower.run.text == end.main.run.text && start.lower.run.cells.isNotEmpty()
+    private val repeat = start.committed && end.committed
+    private val main = if (promote) LineMotion(start.lower, end.main, numeric = true)
+        else LineMotion(start.main, end.main, numeric = repeat,
+            replace = reset || (!repeat && end.committed && start.main.run.text != end.main.run.text),
+            rapid = rapid)
+    private val history = LineMotion(start.upper, end.upper, numeric = repeat,
+        history = true, replace = reset, rapid = rapid)
+    private val preview = LineMotion(start.lower, end.lower, numeric = true,
+        replace = reset || start.lower.em != end.lower.em)
+    private val solve = if (promote) LineMotion(start.main, end.upper) else null
+    private val clearedPreview = if (promote) end.lower.copy(run = font.line("")) else end.lower
     val duration = when {
-        promote -> 260
-        end.committed -> 160
-        else -> 240
+        promote -> 240
+        repeat && rapid -> 96
+        end.main.run.cells.isEmpty() -> 180
+        else -> 210
     }
 
     fun at(ms: Float): Scene {
         if (ms >= duration) return end
+        val t = settle(ms / duration)
         if (promote) {
-            val t = lift.transform(ms / duration)
             val expression = when {
                 start.main.run.cells.size > ROW_LENGTH || !end.upper.run.text.startsWith(start.main.run.text) ->
                     if (t < 0.24f) start.main.copy(y = start.main.y - 48f * t,
-                        opacity = 1f - t / 0.24f, caret = 0f)
+                        opacity = 1f - t / 0.24f, caret = start.main.caret * (1f - t / 0.24f))
                     else end.upper.copy(opacity = (t - 0.24f) / 0.76f)
-                else -> start.main.moveTo(end.upper, t, solve.at(t)).copy(
-                    caret = (1f - t * 5f).coerceAtLeast(0f)
-                )
+                else -> solve!!.at(t).copy(caret = start.main.caret * (1f - t * 4f).coerceAtLeast(0f))
             }
-            val result = start.lower.moveTo(end.main, t)
-            return end.copy(upper = expression, main = result)
+            // Promote the preview itself, even if the last edit was still resolving.
+            return end.copy(upper = expression, main = main.at(t), lower = clearedPreview)
         }
-        if (end.committed) {
-            val t = glide.transform(ms / duration)
-            // Replace both values atomically. Carry a pending lift through a rapid second equals.
-            val y = if (start.committed) start.main.y else end.main.y
-            val historyY = if (start.committed) start.upper.y else end.upper.y
-            val size = if (start.committed) start.main.em else end.main.em
-            return end.copy(
-                upper = end.upper.copy(y = mix(historyY, end.upper.y, t)),
-                main = end.main.copy(y = mix(y, end.main.y, t), em = mix(size, end.main.em, t),
-                    emphasis = mix(0.965f, 1f, t))
-            )
-        }
-        val t = glide.transform((ms / 150f).coerceAtMost(1f))
-        if (clearing) {
-            if (t >= 1f) return end
-            return end.copy(
-                upper = start.upper.copy(opacity = start.upper.opacity * (1f - t)),
-                main = start.main.copy(opacity = start.main.opacity * (1f - t),
-                    caret = mix(start.main.caret, 1f, t)),
-                lower = start.lower.copy(opacity = start.lower.opacity * (1f - t)),
-                reset = t
-            )
-        }
-        val mark = stroke.nib ?: digit
-        val down = glide.transform((ms / 65f).coerceAtMost(1f))
-        val up = glide.transform(((ms - 100f) / 140f).coerceIn(0f, 1f))
-        val ratio = (mark.height / digit.height).coerceIn(0.25f, 1f)
-        val offset = (mark.center - digit.center) / digit.height
-        val pen = mix(mix(start.pen, ratio, down), 1f, up)
-        val shift = mix(mix(start.penOffset, offset, down), 0f, up)
-        val main = origin.moveTo(end.main, t, stroke.at(t))
-        val preview = when {
-            end.lower.run.cells.isEmpty() -> start.lower.copy(opacity = start.lower.opacity * (1f - t))
-            start.lower.run.cells.isEmpty() -> end.lower.copy(opacity = t)
-            else -> end.lower.copy(opacity = mix(start.lower.opacity, 1f, t))
-        }
-        // A new edit may interrupt the lift while the result still occupies the preview lane.
-        val room = ((preview.y - main.y - 45f) / 20f).coerceIn(0f, 1f)
-        val history = if (fadeHistory) {
-            start.upper.copy(opacity = start.upper.opacity * (1f - t), caret = 0f)
-        } else end.upper
-        return end.copy(upper = history, main = main, lower = preview.copy(opacity = preview.opacity * room),
-            pen = pen, penOffset = shift)
+        val primary = main.at(t)
+        val lower = preview.at(t)
+        val room = ((lower.y - primary.y - 45f) / 20f).coerceIn(0f, 1f)
+        return end.copy(upper = history.at(t), main = primary,
+            lower = lower.copy(opacity = lower.opacity * room))
     }
 }
