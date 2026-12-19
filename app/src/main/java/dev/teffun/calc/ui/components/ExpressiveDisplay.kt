@@ -1,5 +1,6 @@
 package dev.teffun.calc.ui.components
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationState
@@ -20,7 +21,9 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -44,15 +47,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -61,9 +69,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.teffun.calc.R
@@ -73,6 +85,8 @@ import dev.teffun.calc.ui.CalcUiState
 import dev.teffun.calc.ui.icons.CalcIcons
 import dev.teffun.calc.ui.theme.CalcPalette
 import kotlinx.coroutines.delay
+import kotlin.math.ceil
+import kotlin.math.floor
 
 @Composable
 fun ExpressiveDisplay(
@@ -276,11 +290,16 @@ private fun DisplayCanvas(state: CalcUiState, onCopy: (String) -> Unit) {
     }
 
     Box(Modifier.fillMaxWidth().height(164.dp)) {
-        Canvas(Modifier.matchParentSize()) {
+        BoxWithConstraints(Modifier.matchParentSize(), contentAlignment = AbsoluteAlignment.TopLeft) {
+            val width = constraints.maxWidth.toFloat()
+            val unit = minOf(LocalDensity.current.density, constraints.maxHeight / 164f, width / 80f)
+            if (unit <= 0f) return@BoxWithConstraints
             val scene = frame
-            drawLineOfText(font, scene.upper, scene, blink.value)
-            drawLineOfText(font, scene.main, scene, blink.value)
-            drawLineOfText(font, scene.lower, scene, blink.value)
+            val layer = Modifier.matchParentSize()
+            val caret = { blink.value * scene.pen }
+            DisplayLine(font, scene.upper, width, unit, 2.5f, layer, caret)
+            DisplayLine(font, scene.main, width, unit, 4f, layer, caret)
+            DisplayLine(font, scene.lower, width, unit, 0f, layer, caret)
         }
         Column(Modifier.matchParentSize()) {
             DisplayRegion(Modifier.weight(34f), { content.history })
@@ -312,17 +331,18 @@ private fun DisplayRegion(
     ))
 }
 
-private fun DrawScope.drawLineOfText(font: DisplayFont, line: Line, scene: Scene, blink: Float) {
-    line.outgoing?.let { drawLineOfText(font, it, scene, blink) }
+@Composable
+private fun DisplayLine(
+    font: DisplayFont, line: Line, width: Float, unit: Float, blurDp: Float,
+    modifier: Modifier, blinkLevel: () -> Float
+) {
+    line.outgoing?.let { DisplayLine(font, it, width, unit, blurDp, modifier, blinkLevel) }
     val cells = line.run.cells
     if ((line.opacity <= 0f || cells.isEmpty()) && line.caret == 0f) return
-    val unit = minOf(density, size.height / 164f, size.width / 80f)
-    if (unit <= 0f) return
     val y = line.y * unit
-    val end = size.width - line.inset * unit
+    val end = width - line.inset * unit
     val start = (3f + 25f * line.approx) * unit
     val digit = font.mark('0')
-    val canvas = drawContext.canvas.nativeCanvas
     val paint = font.paint
     val history = line.y == 14f && !line.editable && cells.size > 36
     val columns = when {
@@ -346,59 +366,149 @@ private fun DrawScope.drawLineOfText(font: DisplayFont, line: Line, scene: Scene
     val cap = line.em * unit
     val rowLimit = cap + (minOf(cap, pitch) - cap) * rows.coerceAtMost(1f)
     val scale = minOf(rowLimit / paint.textSize, fit)
-    if (line.approx > 0f && cells.isNotEmpty()) {
-        val mark = font.mark('≈')
-        paint.color = CalcPalette.TextSecondary.copy(alpha = line.opacity * line.approx).toArgb()
-        val markScale = 22f * unit / paint.textSize
-        canvas.save()
-        canvas.translate(maxOf(11f * unit, end - widest * scale - 14f * unit), y)
-        canvas.scale(markScale, markScale)
-        canvas.drawText(mark.text, -mark.advance / 2f, -mark.center, paint)
-        canvas.restore()
-    }
-    paint.color = line.color.toArgb()
-    for (row in 0..lastRow) {
-        val first = row * columns
-        val limit = minOf(cells.size, first + columns)
-        val baseline = bottom - (rows - row) * pitch - digit.center * scale
-        canvas.save()
-        canvas.translate(end, baseline)
-        canvas.scale(scale, scale)
-        var right = 0f
-        for (i in limit - 1 downTo first) {
-            val cell = cells[i]
-            val visible = if (i == first && row > 0) (cell.visible * 2f - 1f).coerceAtLeast(0f) else cell.visible
-            val x = right - visible * cell.advance
-            val mark = cell.mark
-            val old = cell.previous
-            val alpha = line.opacity * visible * cell.ink
-            if (visible < 1f || old != null) {
-                canvas.save()
-                if (cell.travel != 0f) {
-                    val half = maxOf(mark.height, old?.height ?: 0f) * 0.55f
-                    canvas.clipRect(x, mark.center - half, right, mark.center + half)
-                } else canvas.clipRect(x, -paint.textSize, right, paint.textSize)
-            }
-            if (old == null) {
-                canvas.drawMark(font, mark, x, 0f, alpha)
-            } else {
-                val shift = cell.travel * mark.height
-                val fade = ((cell.blend - 0.12f) / 0.56f).coerceIn(0f, 1f)
-                canvas.drawMark(font, old, x, shift * cell.blend, alpha * (1f - fade))
-                canvas.drawMark(font, mark, x, shift * (cell.blend - 1f), alpha * fade)
-            }
-            if (visible < 1f || old != null) canvas.restore()
-            right = x - cell.gap
+    Canvas(modifier) {
+        val canvas = drawContext.canvas.nativeCanvas
+        if (line.approx > 0f && cells.isNotEmpty()) {
+            val mark = font.mark('≈')
+            paint.color = CalcPalette.TextSecondary.copy(alpha = line.opacity * line.approx).toArgb()
+            val markScale = 22f * unit / paint.textSize
+            canvas.save()
+            canvas.translate(maxOf(11f * unit, end - widest * scale - 14f * unit), y)
+            canvas.scale(markScale, markScale)
+            canvas.drawText(mark.text, -mark.advance / 2f, -mark.center, paint)
+            canvas.restore()
         }
-        canvas.restore()
+        paint.color = line.color.toArgb()
+        for (row in 0..lastRow) {
+            val baseline = bottom - (rows - row) * pitch - digit.center * scale
+            canvas.save()
+            canvas.translate(end, baseline)
+            canvas.scale(scale, scale)
+            cells.forEachSlot(row, columns) { cell, x, visible ->
+                if (cell.focus == null) {
+                    canvas.drawSlot(font, cell, x, visible, line.opacity, preview = blurDp == 0f)
+                }
+            }
+            canvas.restore()
+        }
+        val blink = blinkLevel()
+        if (line.caret > 0f && blink > 0f) {
+            val height = digit.height * scale * blink * line.caret
+            val width = minOf(2.4f * unit, height)
+            drawRoundRect(CalcPalette.KeyEquals.copy(alpha = line.caret),
+                Offset(end + 4f * unit, bottom - height / 2f),
+                Size(width, height), CornerRadius(width / 2f))
+        }
     }
-    if (line.caret > 0f && blink > 0f) {
-        val height = digit.height * scale * scene.pen * blink * line.caret
-        val width = minOf(2.4f * unit, height)
-        drawRoundRect(CalcPalette.KeyEquals.copy(alpha = line.caret),
-            Offset(end + 4f * unit, bottom - height / 2f),
-            Size(width, height), CornerRadius(width / 2f))
+    if (cells.none { it.focus != null }) return
+    val measurer = rememberTextMeasurer(cacheSize = 24)
+    for (row in 0..lastRow) {
+        val baseline = bottom - (rows - row) * pitch - digit.center * scale
+        cells.forEachSlot(row, columns) { cell, x, visible ->
+            val focus = cell.focus ?: return@forEachSlot
+            val origin = Offset(end + x * scale, baseline)
+            val opacity = line.opacity * visible
+            if (focus.outgoing > 0f && cell.previous != null) {
+                FocusGlyph(measurer, font, cell.previous, origin, scale, line.color, opacity, blurDp, focus.outgoing)
+            }
+            if (focus.incoming > 0f) {
+                FocusGlyph(measurer, font, cell.mark, origin, scale, line.color, opacity, blurDp, focus.incoming)
+            }
+        }
     }
+}
+
+// The canvas and temporary layers share the same unrounded, right-to-left advances.
+private inline fun List<Cell>.forEachSlot(row: Int, columns: Int, draw: (Cell, Float, Float) -> Unit) {
+    val first = row * columns
+    val limit = minOf(size, first + columns)
+    var right = 0f
+    for (i in limit - 1 downTo first) {
+        val cell = get(i)
+        val visible = if (i == first && row > 0) (cell.visible * 2f - 1f).coerceAtLeast(0f) else cell.visible
+        val x = right - visible * cell.advance
+        draw(cell, x, visible)
+        right = x - cell.gap
+    }
+}
+
+@Composable
+private fun FocusGlyph(
+    measurer: TextMeasurer, font: DisplayFont, mark: Mark, origin: Offset, scale: Float,
+    color: Color, opacity: Float, blurDp: Float, level: Float
+) {
+    val density = LocalDensity.current
+    val text = remember(measurer, density, mark.glyph) {
+        measurer.measure(
+            mark.glyph,
+            style = TextStyle(
+                fontSize = with(density) { font.paint.textSize.toSp() },
+                fontFeatureSettings = font.paint.fontFeatureSettings,
+                textMotion = TextMotion.Animated
+            )
+        )
+    }
+    // RenderEffect operates on a finite offscreen buffer even with clip disabled.
+    // Leave three blur radii on all sides and preserve the fractional baseline inside.
+    val halo = ceil(3f * blurDp * density.density) + 2f
+    val center = origin + Offset(mark.advance / 2f, mark.center) * scale
+    val left = floor(origin.x - halo)
+    val top = floor(center.y - mark.height * scale / 2f - halo)
+    val w = ceil(mark.advance * scale + halo * 2f) + 1f
+    val h = ceil(mark.height * scale + halo * 2f) + 1f
+    val factor = scale * mark.scale
+    val local = origin - Offset(left, top) + Offset(mark.inset, mark.baseline) * scale
+    Canvas(
+        Modifier.absoluteOffset(with(density) { left.toDp() }, with(density) { top.toDp() })
+            .size(with(density) { w.toDp() }, with(density) { h.toDp() })
+            .graphicsLayer {
+                clip = false
+                translationY = 0f
+                transformOrigin = TransformOrigin((center.x - left) / w, (center.y - top) / h)
+                alpha = level * opacity
+                scaleX = 0.94f + 0.06f * level
+                scaleY = scaleX
+                val radius = blurDp * (1f - level)
+                renderEffect = if (Build.VERSION.SDK_INT >= 31 && radius >= 0.25f) {
+                    val px = radius.dp.toPx()
+                    BlurEffect(px, px, TileMode.Decal)
+                } else null
+            }
+    ) {
+        scale(factor, pivot = Offset.Zero) {
+            drawText(text, color, topLeft = local / factor - Offset(0f, text.firstBaseline))
+        }
+    }
+}
+
+private fun android.graphics.Canvas.drawSlot(
+    font: DisplayFont, cell: Cell, x: Float, visible: Float, opacity: Float, preview: Boolean
+) {
+    val mark = cell.mark
+    val old = if (preview) cell.previous else null
+    val alpha = opacity * visible
+    if (visible < 1f || old != null) {
+        save()
+        clipRect(x, -font.paint.textSize, x + visible * cell.advance, font.paint.textSize)
+    }
+    if (old == null) {
+        drawMark(font, mark, x, 0f, alpha)
+    } else {
+        // Only the gray live preview retains its original numeric transition.
+        val shift = when {
+            !old.glyph.single().isDigit() || !mark.glyph.single().isDigit() -> 0f
+            old.glyph < mark.glyph -> -0.28f
+            else -> 0.28f
+        } * mark.height
+        if (shift != 0f) {
+            val half = maxOf(mark.height, old.height) * 0.55f
+            clipRect(x, mark.center - half, x + visible * cell.advance, mark.center + half)
+        }
+        val fade = ((cell.blend - 0.12f) / 0.56f).coerceIn(0f, 1f)
+        drawMark(font, old, x, shift * cell.blend, alpha * (1f - fade))
+        drawMark(font, mark, x, shift * (cell.blend - 1f), alpha * fade)
+    }
+    if (visible < 1f || old != null) restore()
 }
 
 private fun android.graphics.Canvas.drawMark(font: DisplayFont, mark: Mark, x: Float, dy: Float, alpha: Float) {

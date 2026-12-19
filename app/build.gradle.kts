@@ -16,8 +16,8 @@ android {
         applicationId = "dev.teffun.calc"
         minSdk = 26
         targetSdk = 37
-        versionCode = 9
-        versionName = "1.3.5"
+        versionCode = 10
+        versionName = "1.3.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

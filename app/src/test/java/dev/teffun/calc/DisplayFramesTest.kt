@@ -96,10 +96,13 @@ class DisplayFramesTest {
             }
         }
         clock.advanceTimeByFrame()
-        val timesToCheck = if (transitions) listOf(0L, 40, 80, 140, 240) else listOf(0L, 40, 80, 140, 240, 250, 320)
+        val timesToCheck = if (transitions) listOf(0L, 40, 75, 80, 120, 140, 190, 240)
+            else listOf(0L, 40, 80, 140, 240, 250, 320)
         fun sample(name: String, times: List<Long> = timesToCheck, still: Boolean = false) {
             val origin = clock.currentTime
             var first: Bitmap? = null
+            var settled: Bitmap? = null
+            val focusCase = name in listOf("partial", "focusTwo", "power64", "power91", "power94", "swap0")
             for (time in times) {
                 val remaining = origin + time - clock.currentTime
                 if (remaining > 0) clock.advanceTimeBy(remaining, ignoreFrameDuration = true)
@@ -112,6 +115,16 @@ class DisplayFramesTest {
                     val primary = Bitmap.createBitmap(image, 54, 305, image.width - 133, 218)
                     if (first == null) first = primary
                     assertTrue("$name moved at $time", primary.sameAs(first))
+                }
+                if (focusCase) {
+                    val image = rule.onRoot().captureToImage().asAndroidBitmap()
+                    // At 412dp / 420dpi exclude the changing slot and its blur halo.
+                    val right = if (name.startsWith("power")) 950 else 905
+                    val locked = Bitmap.createBitmap(image, 54, 305, right - 54, 218)
+                    if (first == null) first = locked
+                    assertTrue("$name shifted at $time", locked.sameAs(first))
+                    if (time == 190L) settled = image
+                    if (time == 240L) assertTrue("$name did not settle by 190ms", image.sameAs(settled))
                 }
             }
         }
@@ -158,6 +171,7 @@ class DisplayFramesTest {
             sample("overflow", still = true)
             runCase("promote", "14×48", "=")
             runCase("partial", "1569+5=", "=")
+            runCase("focusTwo", "138+2=", "=")
             runCase("minus", "1598−12=", "=")
             runCase("grow", "12×10=", "=")
             runCase("shrink", "12000÷10=", "=")

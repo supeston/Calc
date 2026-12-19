@@ -12,6 +12,7 @@ import dev.teffun.calc.ui.CalcViewModel
 import dev.teffun.calc.ui.components.DisplayContent
 import dev.teffun.calc.ui.components.DisplayFont
 import dev.teffun.calc.ui.components.DisplayMotion
+import dev.teffun.calc.ui.components.GlyphFocus
 import dev.teffun.calc.ui.components.scene
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,6 +57,44 @@ class DisplayFormatTest {
 @Config(sdk = [36])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DisplayStressTest {
+    @Test fun opticalHandoffHasOnlySoftOverlap() {
+        assertEquals(1f, GlyphFocus(0f).outgoing)
+        assertEquals(0f, GlyphFocus(0f).incoming)
+        assertEquals(0f, GlyphFocus(1f).outgoing)
+        assertEquals(1f, GlyphFocus(1f).incoming)
+        var last = GlyphFocus(0f)
+        for (i in 1..1000) {
+            val focus = GlyphFocus(i / 1000f)
+            assertTrue(focus.outgoing in 0f..last.outgoing)
+            assertTrue(focus.incoming in last.incoming..1f)
+            if (i <= 320) assertEquals(0f, focus.incoming)
+            if (i >= 420) assertEquals(0f, focus.outgoing)
+            if (i in 321..419) {
+                assertTrue(focus.outgoing < 0.15f && focus.incoming < 0.15f)
+            }
+            assertTrue(focus.incoming + focus.outgoing > 0f)
+            last = focus
+        }
+    }
+
+    @Test fun interruptedFocusDoesNotBringBackSharpContours() {
+        val font = DisplayFont()
+        fun result(text: String) = font.scene(DisplayContent(text, "", "", false, false, true, 0))
+        val first = DisplayMotion(font, result("140"), result("142"))
+        val interrupted = first.at(32f)
+        val level = interrupted.main.run.cells.last().focus!!.outgoing
+        val next = DisplayMotion(font, interrupted, result("152"), rapid = true)
+        for (ms in 1 until next.duration) {
+            val cells = next.at(ms.toFloat()).main.run.cells
+            val continued = cells.last().focus!!
+            assertTrue(continued.outgoing <= level)
+            assertTrue(minOf(continued.outgoing, continued.incoming) < 0.15f)
+            assertEquals(null, cells.first().focus)
+        }
+        val replace = DisplayMotion(font, interrupted, result("144"), rapid = true)
+        assertTrue(replace.at(1f).main.run.cells.last().focus!!.outgoing <= level)
+    }
+
     @Test fun placeValuesAndHistorySurviveRepeatedEquals() {
         val font = DisplayFont()
         fun result(text: String, history: String) =
@@ -64,6 +103,7 @@ class DisplayStressTest {
             val before = result("1 574", "1 569$suffix")
             val after = result("1 579", "1 574$suffix")
             val motion = DisplayMotion(font, before, after)
+            assertEquals(180, motion.duration)
             for (ms in 1 until motion.duration) {
                 val frame = motion.at(ms.toFloat())
                 assertEquals(before.main.y, frame.main.y)
@@ -74,21 +114,28 @@ class DisplayStressTest {
                 val last = frame.main.run.cells.last()
                 assertEquals("4", last.previous?.text)
                 assertEquals("9", last.mark.text)
-                assertEquals(-0.28f, last.travel)
+                assertEquals(GlyphFocus(ms / 180f), last.focus)
+                assertEquals(last.focus, frame.upper.run.cells[3].focus)
+                assertEquals(before.upper.y, frame.upper.y)
             }
             val rapid = DisplayMotion(font, before, after, rapid = true)
+            assertEquals(104, rapid.duration)
             for (ms in 1 until rapid.duration) {
                 val frame = rapid.at(ms.toFloat())
-                assertTrue((frame.main.run.cells + frame.upper.run.cells).all {
-                    it.previous == null && it.travel == 0f
-                })
+                val cells = frame.main.run.cells + frame.upper.run.cells
+                assertEquals(3, cells.count { it.focus != null })
+                for (cell in cells) {
+                    if (cell.previous == null) assertEquals(null, cell.focus)
+                    else assertEquals(GlyphFocus(ms / 104f), cell.focus)
+                }
             }
+            assertEquals(after, rapid.at(104f))
         }
         val from = result("−12,34", "")
         val to = result("112,31", "")
         val decimal = DisplayMotion(font, from, to).at(60f).main.run.cells
         assertEquals(from.main.run.cells.drop(1).dropLast(1), decimal.drop(2).dropLast(1))
-        assertEquals(0.28f, decimal.last().travel)
+        assertEquals(GlyphFocus(60f / 180f), decimal.last().focus)
         assertEquals(font.mark('4').advance, font.mark('1').advance)
         val grow = DisplayMotion(font, result("120", ""), result("1 200", "")).at(60f)
         assertTrue(grow.main.run.cells.take(3).all { it.previous == null && it.visible == 1f })

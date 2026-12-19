@@ -2,6 +2,7 @@ package dev.teffun.calc.ui.components
 
 import android.graphics.Paint
 import android.graphics.Rect
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import dev.teffun.calc.engine.ExpressionEngine
@@ -94,8 +95,7 @@ internal data class Cell(
     val visible: Float = 1f,
     val previous: Mark? = null,
     val blend: Float = 1f,
-    val ink: Float = 1f,
-    val travel: Float = 0f,
+    val focus: GlyphFocus? = null,
     val advance: Float = mark.advance
 ) {
     val width get() = gap + visible * advance
@@ -160,33 +160,41 @@ internal fun DisplayFont.scene(content: DisplayContent, previous: Scene? = null)
     )
 }
 
+// Levels are both opacity and sharpness. The overlap happens only near full defocus.
+internal data class GlyphFocus(val progress: Float, private val initial: Float = 1f) {
+    private val out = (progress / 0.42f).coerceIn(0f, 1f)
+    val outgoing = initial * (1f - out * out * (3f - 2f * out))
+    val incoming = FastOutSlowInEasing.transform(((progress - 0.32f) / 0.68f).coerceIn(0f, 1f))
+
+    fun advance(fraction: Float) = copy(progress = mix(progress, 1f, fraction))
+    fun startFrom(previous: GlyphFocus) = copy(initial = maxOf(previous.outgoing, previous.incoming))
+}
+
 private data class Slot(val old: Cell?, val new: Cell?) {
-    fun at(t: Float, rapid: Boolean): Cell {
+    val replaces = old != null && new != null && old.mark != new.mark
+
+    fun at(t: Float, focus: GlyphFocus?): Cell {
         val a = old ?: return new!!.copy(gap = new.gap * t, visible = t)
         val b = new ?: return a.copy(gap = a.gap * (1f - t), visible = a.visible * (1f - t))
         if (a == b) return b
         val same = a.mark == b.mark
         // Retarget a single pair, never stack several generations of fading ink.
-        val prior = if (same) a.previous else if (a.previous != null && a.blend < 0.4f) a.previous else a.mark
+        val active = a.focus
+        val older = active?.let { it.outgoing > it.incoming } ?: (a.blend < 0.4f)
+        val prior = if (same) a.previous else if (a.previous != null && older) a.previous else a.mark
         val gap = mix(a.gap, b.gap, t)
         val visible = mix(a.visible, 1f, t)
         val advance = mix(a.advance, b.advance, t)
-        if (rapid && prior != null && prior != b.mark) {
-            // Hand off at reduced contrast. Two generations never share a fast frame.
-            val outgoing = t < 0.36f
-            val ink = if (outgoing) mix(a.ink, 0.52f, t / 0.36f) else minOf(1f, t + 0.16f)
-            return Cell(if (outgoing) prior else b.mark, gap, visible, ink = ink, advance = advance)
-        }
-        val shift = when {
-            same -> a.travel
-            prior == null || !prior.glyph.single().isDigit() || !b.mark.glyph.single().isDigit() -> 0f
-            prior.glyph < b.mark.glyph -> -0.28f
-            else -> 0.28f
+        val levels = when {
+            active != null && same -> active.advance(focus?.progress ?: t)
+            prior == null || prior == b.mark || focus == null -> null
+            active != null -> focus.startFrom(active)
+            else -> focus
         }
         return b.copy(
-            gap = gap, visible = visible, ink = mix(a.ink, 1f, t),
+            gap = gap, visible = visible, focus = levels,
             previous = prior?.takeUnless { it == b.mark },
-            blend = if (same) mix(a.blend, 1f, t) else t, travel = shift,
+            blend = if (same) mix(a.blend, 1f, t) else t,
             advance = advance
         )
     }
@@ -242,8 +250,7 @@ private class LineMotion(
     private val to: Line,
     numeric: Boolean = false,
     history: Boolean = false,
-    replace: Boolean = false,
-    private val rapid: Boolean = false
+    replace: Boolean = false
 ) {
     private val a = from.run
     private val b = to.run
@@ -261,7 +268,9 @@ private class LineMotion(
         }
     }
 
-    fun at(t: Float): Line {
+    val replaces = slots.any { it.replaces }
+
+    fun at(t: Float, focus: GlyphFocus? = null): Line {
         if (t >= 1f || from == to) return to
         if (b.cells.isEmpty() && !from.editable && !to.editable) {
             return from.copy(opacity = from.opacity * (1f - t), caret = 0f)
@@ -280,7 +289,7 @@ private class LineMotion(
         if (t == 0f) return from
         val run = if (a == b) b else Run(
             if (b.cells.isEmpty()) a.text else b.text,
-            slots.map { it.at(t, rapid) }
+            slots.map { it.at(t, focus) }
         )
         return from.interpolate(to, t, run).copy(
             outgoing = from.outgoing?.let { it.copy(opacity = it.opacity * (1f - t)) }
@@ -302,16 +311,16 @@ internal class DisplayMotion(
     private val repeat = start.committed && end.committed
     private val main = if (promote) LineMotion(start.lower, end.main, numeric = true)
         else LineMotion(start.main, end.main, numeric = repeat,
-            replace = reset || (!repeat && end.committed && start.main.run.text != end.main.run.text),
-            rapid = rapid)
+            replace = reset || (!repeat && end.committed && start.main.run.text != end.main.run.text))
     private val history = LineMotion(start.upper, end.upper, numeric = repeat,
-        history = true, replace = reset, rapid = rapid)
+        history = true, replace = reset)
     private val preview = LineMotion(start.lower, end.lower, numeric = true,
         replace = reset || start.lower.em != end.lower.em)
     private val solve = if (promote) LineMotion(start.main, end.upper) else null
     private val clearedPreview = if (promote) end.lower.copy(run = font.line("")) else end.lower
     val duration = when {
         promote -> 240
+        main.replaces || history.replaces -> if (rapid) 104 else 180
         repeat && rapid -> 96
         end.main.run.cells.isEmpty() -> 180
         else -> 210
@@ -331,10 +340,12 @@ internal class DisplayMotion(
             // Promote the preview itself, even if the last edit was still resolving.
             return end.copy(upper = expression, main = main.at(t), lower = clearedPreview)
         }
-        val primary = main.at(t)
+        // Width follows the spring. Focus windows are measured in elapsed time.
+        val focus = if (main.replaces || history.replaces) GlyphFocus(ms / duration) else null
+        val primary = main.at(t, focus)
         val lower = preview.at(t)
         val room = ((lower.y - primary.y - 45f) / 20f).coerceIn(0f, 1f)
-        return end.copy(upper = history.at(t), main = primary,
+        return end.copy(upper = history.at(t, focus), main = primary,
             lower = lower.copy(opacity = lower.opacity * room))
     }
 }
