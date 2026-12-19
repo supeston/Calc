@@ -33,7 +33,7 @@ class ExpressionEngineTest {
             grouping = true,
             rounding = RoundingOption.SMART
         ) as EvalOutcome.Value
-        assertEquals("0.3333333333", third.formatted)
+        assertEquals("0.33", third.formatted)
         assertTrue(third.isRounded)
 
         val restored = ExpressionEngine.evaluate(
@@ -44,6 +44,54 @@ class ExpressionEngineTest {
         ) as EvalOutcome.Value
         assertEquals("1", restored.formatted)
         assertFalse(restored.isRounded)
+    }
+
+    @Test
+    fun autoShortensOnlyRepeatingTailsOfApproximateResults() {
+        val cases = mapOf(
+            "45÷3.21" to "14.01869159",
+            "62÷3" to "20.67",
+            "16÷3" to "5.33",
+            "13÷3" to "4.33",
+            "1÷6" to "0.17",
+            "1÷12" to "0.083",
+            "10÷7" to "1.4285714286",
+            "−62÷3" to "−20.67",
+            "199999999991÷100000000000" to "2",
+            "12345677781÷100000000000" to "0.1234567778"
+        )
+        for ((expression, expected) in cases) {
+            val result = ExpressionEngine.evaluate(
+                expression, DecimalSeparator.DOT, false, RoundingOption.SMART
+            ) as EvalOutcome.Value
+            assertEquals(expression, expected, result.formatted)
+            assertTrue(expression, result.isRounded)
+        }
+    }
+
+    @Test
+    fun autoKeepsExactResultsWithoutApproximation() {
+        for ((expression, expected) in mapOf(
+            "1333÷1000" to "1.333",
+            "888÷1000" to "0.888",
+            "13333333333÷10000000000" to "1.3333333333",
+            "(62÷3)×3" to "62"
+        )) {
+            val result = ExpressionEngine.evaluate(
+                expression, DecimalSeparator.DOT, false, RoundingOption.SMART
+            ) as EvalOutcome.Value
+            assertEquals(expression, expected, result.formatted)
+            assertFalse(expression, result.isRounded)
+        }
+    }
+
+    @Test
+    fun fixedPrecisionKeepsRepeatingDigits() {
+        val result = ExpressionEngine.evaluate(
+            "62÷3", DecimalSeparator.COMMA, false, RoundingOption.EIGHT
+        ) as EvalOutcome.Value
+        assertEquals("20,66666667", result.formatted)
+        assertTrue(result.isRounded)
     }
 
     @Test

@@ -130,13 +130,35 @@ class PostEqualsBackspaceTest {
         val vm = newVm()
         vm.type("1/3=")
         assertTrue(vm.state.value.lastRoundedFlag)
-        assertEquals("0.3333333333", vm.state.value.formattedExpression)
+        assertEquals("0.33", vm.state.value.formattedExpression)
 
         vm.onBackspace()
         assertFalse(vm.state.value.justEvaluated)
         assertFalse(vm.state.value.lastRoundedFlag)
         assertNull(vm.state.value.previousExpression)
-        assertEquals("0.333333333", vm.state.value.formattedExpression)
+        assertEquals("0.3", vm.state.value.formattedExpression)
+    }
+
+    @Test
+    fun autoRetainsPrecisionForChainingButBackspaceEditsTheDisplayedDigits() {
+        val vm = newVm()
+        vm.type("62/3=")
+        assertEquals("20.67", vm.state.value.formattedExpression)
+        assertTrue(vm.state.value.lastRoundedFlag)
+        vm.type("*3=")
+        assertEquals("62", vm.state.value.formattedExpression)
+        assertFalse(vm.state.value.lastRoundedFlag)
+
+        vm.type("62/3=")
+        assertEquals("20.67", vm.state.value.formattedExpression)
+        assertTrue(vm.state.value.lastRoundedFlag)
+        vm.onBackspace()
+        assertEquals("20.6", vm.state.value.rawExpression)
+        assertEquals("20.6", vm.state.value.formattedExpression)
+        assertFalse(vm.state.value.lastRoundedFlag)
+        assertFalse(vm.state.value.justEvaluated)
+        assertNull(vm.state.value.resultPrefix)
+        assertNull(vm.state.value.previousExpression)
     }
 
     @Test

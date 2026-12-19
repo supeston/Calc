@@ -315,8 +315,13 @@ object ExpressionEngine {
 
         val maxDecimals = rounding.maxDecimals ?: 12
         val display = cleanPrecision(value, rounding)
-        val scaled = display.setScale(maxDecimals, RoundingMode.HALF_UP).stripTrailingZeros()
-        val wasRounded = scaled.compareTo(display) != 0
+        val candidate = display.setScale(maxDecimals, RoundingMode.HALF_UP)
+        val wasRounded = candidate.compareTo(display) != 0
+        val scaled = if (rounding == RoundingOption.SMART && wasRounded) {
+            collapseRepeatingTail(value, candidate)
+        } else {
+            candidate
+        }.stripTrailingZeros()
         val plain = if (scaled.compareTo(ZERO) == 0) "0" else scaled.toPlainString()
         val negative = plain.startsWith('-')
         val unsigned = if (negative) plain.substring(1) else plain
@@ -345,6 +350,21 @@ object ExpressionEngine {
             }
         }
         return out to wasRounded
+    }
+
+    private fun collapseRepeatingTail(value: BigDecimal, candidate: BigDecimal): BigDecimal {
+        val fraction = candidate.toPlainString().substringAfter('.')
+        val digit = fraction[fraction.lastIndex - 1]
+        // Only count a different final digit if HALF_UP actually incremented it.
+        if (fraction.last() != digit &&
+            (fraction.last() != digit + 1 || candidate.abs() <= value.abs())
+        ) return candidate
+
+        var runStart = fraction.lastIndex - 1
+        while (runStart > 0 && fraction[runStart - 1] == digit) runStart--
+        if (fraction.length - runStart < 3) return candidate
+
+        return value.setScale(maxOf(2, runStart + 1), RoundingMode.HALF_UP)
     }
 
     private fun formatScientific(value: BigDecimal, separator: DecimalSeparator): String {

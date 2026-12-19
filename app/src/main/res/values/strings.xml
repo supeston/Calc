@@ -56,8 +56,8 @@
     <string name="decimal_dot">Точка (.)</string>
     <string name="decimal_comma">Запятая (,)</string>
     <string name="rounding_title">Округление</string>
-    <string name="rounding_subtitle">«Умно» округляет длинные дроби и ставит ≈</string>
-    <string name="rounding_smart">Умно</string>
+    <string name="rounding_subtitle">Убирает повторяющиеся хвосты и ставит ≈</string>
+    <string name="rounding_smart">Авто</string>
     <string name="rounding_max">Макс</string>
     <string name="grouping_title">Разделитель разрядов</string>
     <string name="grouping_subtitle">1\u202F000\u202F000 вместо 1000000</string>

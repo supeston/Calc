@@ -118,7 +118,7 @@ class DisplayStressTest {
         assertTrue(vm.state.value.isEmpty)
         assertFalse(vm.state.value.lastRoundedFlag)
         vm.onDigit('1'); vm.onOperator('÷'); vm.onDigit('3'); vm.onEquals()
-        assertEquals("0.3333333333", vm.state.value.formattedExpression)
+        assertEquals("0.33", vm.state.value.formattedExpression)
         assertTrue(vm.state.value.lastRoundedFlag)
         vm.onOperator('×'); vm.onDigit('3'); vm.onEquals()
         assertEquals("1", vm.state.value.formattedExpression)
