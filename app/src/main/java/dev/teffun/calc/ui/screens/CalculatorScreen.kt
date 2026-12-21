@@ -23,6 +23,7 @@ import dev.teffun.calc.engine.ExpressionEngine
 import dev.teffun.calc.haptics.HapticEngine
 import dev.teffun.calc.haptics.HapticRole
 import dev.teffun.calc.ui.CalcUiState
+import dev.teffun.calc.ui.components.DisplayActions
 import dev.teffun.calc.ui.components.ExpressiveDisplay
 import dev.teffun.calc.ui.components.KeyVariant
 import dev.teffun.calc.ui.components.KeypadButton
@@ -44,7 +45,8 @@ fun CalculatorScreen(
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onCopyResult: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    actions: DisplayActions = DisplayActions()
 ) {
     val view = LocalView.current
     val settings = state.settings
@@ -59,6 +61,7 @@ fun CalculatorScreen(
         ExpressiveDisplay(
             state = state,
             swipeToDelete = settings.swipeToDelete,
+            actions = actions,
             onHistoryClick = {
                 fire(HapticRole.CONTROL)
                 onOpenHistory()

@@ -17,7 +17,16 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.SizeTransform
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,6 +85,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextMotion
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.teffun.calc.R
@@ -96,9 +106,13 @@ fun ExpressiveDisplay(
     onSettingsClick: () -> Unit,
     onSwipeDelete: () -> Unit,
     onCopyResult: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    actions: DisplayActions = DisplayActions()
 ) {
-    val density = LocalDensity.current
+    val input = remember { InputGeometry() }
+    val latestActions by rememberUpdatedState(actions)
+    val latestState by rememberUpdatedState(state)
+    var displayOrigin by remember { mutableStateOf(Offset.Zero) }
 
     var showCopied by remember { mutableStateOf(false) }
     LaunchedEffect(state.copyNoticeTick) {
@@ -109,7 +123,6 @@ fun ExpressiveDisplay(
     }
 
     val delete by rememberUpdatedState(onSwipeDelete)
-    val swipeThresholdPx = with(density) { 46.dp.toPx() }
 
     val borderBrush = Brush.verticalGradient(
         0.0f to Color.Transparent,
@@ -130,27 +143,10 @@ fun ExpressiveDisplay(
             .clip(displayShape)
             .background(CalcPalette.DisplaySurface)
             .border(width = 1.dp, brush = borderBrush, shape = displayShape)
-            .then(
-                if (swipeToDelete) {
-                    Modifier.pointerInput(state.isEmpty, swipeThresholdPx) {
-                        var dragAccum = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragAccum = 0f },
-                            onHorizontalDrag = { change, dragAmount ->
-                                if (state.isEmpty) return@detectHorizontalDragGestures
-                                change.consume()
-                                dragAccum += dragAmount
-                                while (dragAccum <= -swipeThresholdPx) {
-                                    dragAccum += swipeThresholdPx
-                                    delete()
-                                }
-                            },
-                        )
-                    }
-                } else {
-                    Modifier
-                }
-            )
+            .onGloballyPositioned { displayOrigin = it.positionInRoot() }
+            .pointerInput(swipeToDelete) {
+                displayGestures(input, { latestState }, { latestActions }, { delete() }, swipeToDelete)
+            }
     ) {
         Column(
             modifier = Modifier
@@ -181,7 +177,7 @@ fun ExpressiveDisplay(
                 }
 
                 AnimatedVisibility(
-                    visible = showCopied,
+                    visible = showCopied || state.isEmpty && actions.paste != null,
                     enter = fadeIn(tween(140)) + scaleIn(
                         initialScale = 0.88f,
                         animationSpec = spring(stiffness = 750f, dampingRatio = 0.8f)
@@ -192,10 +188,16 @@ fun ExpressiveDisplay(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(CalcPalette.KeyUtility)
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .then(if (!showCopied && state.isEmpty && actions.paste != null) {
+                                Modifier.clickable {
+                                    actions.tick()
+                                    actions.paste.invoke()
+                                }
+                            } else Modifier)
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
                         Text(
-                            text = stringResource(R.string.copied_notice),
+                            text = stringResource(if (showCopied) R.string.copied_notice else R.string.paste),
                             color = CalcPalette.TextPrimary,
                             style = TextStyle(
                                 fontFamily = FontFamily.Default,
@@ -225,7 +227,7 @@ fun ExpressiveDisplay(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            DisplayCanvas(state, onCopyResult)
+            DisplayCanvas(state, onCopyResult, actions, input, displayOrigin)
         }
     }
 }
@@ -243,15 +245,32 @@ private fun errorMessage(reason: EvalErrorReason): String = stringResource(
 private val blinkEase = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
 
 @Composable
-private fun DisplayCanvas(state: CalcUiState, onCopy: (String) -> Unit) {
+private fun DisplayCanvas(
+    state: CalcUiState, onCopy: (String) -> Unit, actions: DisplayActions,
+    input: InputGeometry, displayOrigin: Offset
+) {
     val value = state.previewOutcome as? EvalOutcome.Value
     val error = (state.previewOutcome as? EvalOutcome.Error)?.reason
+    val live = state.liveAnswer
+    val answer = state.answer
+    val delta = live?.delta
+    var deltaCopied by remember(live, state.answerIndex) { mutableStateOf(false) }
+    val hint = when {
+        live == null -> null
+        deltaCopied -> if (answer?.approximate == true) "≈" else "⇄"
+        state.answerIndex == 0 -> live.hint
+        answer?.approximate == true -> "≈"
+        else -> "⇄"
+    }
+    val reserve = if (hint == null) 0f else (hint.length * 8f + 28f).coerceIn(50f, 108f)
+    val mainText = if (state.justEvaluated && answer != null) answer.text else state.formattedExpression
+    val previewText = if (!state.justEvaluated && answer != null) answer.text else value?.formatted
     val content = DisplayContent(
-        state.formattedExpression, state.previousExpression.orEmpty(),
-        if (error != null) errorMessage(error) else value?.formatted.orEmpty(),
-        error != null, state.lastRoundedFlag || value?.isRounded == true,
+        mainText, state.previousExpression.orEmpty(),
+        if (error != null) errorMessage(error) else previewText.orEmpty(),
+        error != null, live == null && (state.lastRoundedFlag || value?.isRounded == true),
         state.justEvaluated, state.editTick, state.tokens.firstOrNull()?.id,
-        state.restoreTick, state.clearTick
+        state.restoreTick, state.clearTick, reserve, state.answerIndex
     )
     val font = remember { DisplayFont() }
     var frame by remember { mutableStateOf(font.scene(content)) }
@@ -289,27 +308,94 @@ private fun DisplayCanvas(state: CalcUiState, onCopy: (String) -> Unit) {
         }
     }
 
-    Box(Modifier.fillMaxWidth().height(164.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(164.dp).testTag("display")
+        .onGloballyPositioned { input.origin = it.positionInRoot() - displayOrigin }) {
         BoxWithConstraints(Modifier.matchParentSize(), contentAlignment = AbsoluteAlignment.TopLeft) {
             val width = constraints.maxWidth.toFloat()
             val unit = minOf(LocalDensity.current.density, constraints.maxHeight / 164f, width / 80f)
             if (unit <= 0f) return@BoxWithConstraints
+            val target = remember(content.expression, content.committed, content.badge, width, unit) {
+                LineLayout(font.scene(content).main, width, unit, font.paint.textSize)
+            }
+            androidx.compose.runtime.SideEffect { input.layout = target }
+            val destination = target.caret(state.cursor)
+            val position = remember { Animatable(destination, Offset.VectorConverter) }
+            LaunchedEffect(destination) {
+                position.animateTo(destination, spring(stiffness = 850f, dampingRatio = 0.93f))
+            }
             val scene = frame
             val layer = Modifier.matchParentSize()
             val caret = { blink.value * scene.pen }
             DisplayLine(font, scene.upper, width, unit, 2.5f, layer, caret)
-            DisplayLine(font, scene.main, width, unit, 4f, layer, caret)
+            DisplayLine(font, scene.main, width, unit, 4f, layer, caret) { position.value }
             DisplayLine(font, scene.lower, width, unit, 0f, layer, caret)
         }
         Column(Modifier.matchParentSize()) {
-            DisplayRegion(Modifier.weight(34f), { content.history })
-            DisplayRegion(Modifier.weight(82f), {
+            DisplayRegion(Modifier.weight(34f).testTag("upper"), { content.history },
+                content.history.takeIf { it.isNotEmpty() && state.settings.showSteps }) {
+                actions.tick()
+                actions.steps()
+            }
+            DisplayRegion(Modifier.weight(82f).testTag("main"), {
                 val visible = frame.main.run.text
                 if (content.committed && content.rounded) "≈ $visible" else visible
             }, content.expression.takeIf { content.committed }, onCopy)
-            DisplayRegion(Modifier.weight(48f), {
-                if (value?.isRounded == true) "≈ ${value.formatted}" else content.preview
-            }, value?.formatted, onCopy)
+            DisplayRegion(Modifier.weight(48f).testTag("preview"), {
+                if (!content.committed && content.rounded) "≈ ${content.preview}" else content.preview
+            }, previewText, onCopy)
+        }
+        val badgeHeight = minOf(48.dp, maxHeight * (48f / 164f))
+        val badgeY = androidx.compose.animation.core.animateDpAsState(
+            if (state.justEvaluated) maxHeight * (75f / 164f) - badgeHeight / 2 else maxHeight - badgeHeight,
+            spring(stiffness = 600f, dampingRatio = 0.92f), label = "answerBadgeY"
+        )
+        var lastHint by remember { mutableStateOf("") }
+        if (hint != null) androidx.compose.runtime.SideEffect { lastHint = hint }
+        val hintLimit = minOf(108.dp, maxWidth * 0.35f)
+        AnimatedVisibility(
+            visible = hint != null,
+            modifier = Modifier.absoluteOffset { IntOffset(0, badgeY.value.roundToPx()) },
+            enter = fadeIn(tween(140)) + scaleIn(spring(0.84f, 750f), initialScale = 0.85f),
+            exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.9f)
+        ) {
+            val copyChange = delta != null && state.answerIndex == 0 && !deltaCopied
+            val description = stringResource(if (copyChange) R.string.copy_delta else R.string.cycle_answer)
+            Box(
+                Modifier.height(badgeHeight).widthIn(min = minOf(48.dp, hintLimit), max = hintLimit)
+                    .testTag("answerBadge")
+                    .semantics { contentDescription = description }
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        if (copyChange) {
+                            onCopy(delta)
+                            deltaCopied = live.forms.size > 1
+                        } else {
+                            actions.tick()
+                            actions.cycle()
+                        }
+                    },
+                contentAlignment = Alignment.CenterStart
+            ) {
+                AnimatedContent(
+                    targetState = hint ?: lastHint,
+                    contentAlignment = Alignment.CenterStart,
+                    transitionSpec = {
+                        (fadeIn(tween(130, 60)) + scaleIn(spring(0.88f, 700f), initialScale = 0.9f))
+                            .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.9f))
+                            .using(SizeTransform(clip = false) { _, _ -> ExpressiveSizeSpring })
+                    }, label = "answerHint"
+                ) { label ->
+                    Text(label, color = CalcPalette.TextSecondary, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(fontSize = when {
+                            label.length == 1 -> 20.sp
+                            label.length >= 10 -> 12.sp
+                            else -> 14.sp
+                        },
+                            fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum,lnum"),
+                        modifier = Modifier.clip(CircleShape).background(CalcPalette.DisplayHighlight)
+                            .padding(horizontal = 10.dp, vertical = 5.dp))
+                }
+            }
         }
     }
 }
@@ -334,38 +420,23 @@ private fun DisplayRegion(
 @Composable
 private fun DisplayLine(
     font: DisplayFont, line: Line, width: Float, unit: Float, blurDp: Float,
-    modifier: Modifier, blinkLevel: () -> Float
+    modifier: Modifier, blinkLevel: () -> Float, caretPosition: (() -> Offset)? = null
 ) {
     line.outgoing?.let { DisplayLine(font, it, width, unit, blurDp, modifier, blinkLevel) }
     val cells = line.run.cells
     if ((line.opacity <= 0f || cells.isEmpty()) && line.caret == 0f) return
-    val y = line.y * unit
-    val end = width - line.inset * unit
-    val start = (3f + 25f * line.approx) * unit
     val digit = font.mark('0')
     val paint = font.paint
-    val history = line.y == 14f && !line.editable && cells.size > 36
-    val columns = when {
-        line.editable -> ROW_LENGTH
-        history -> (cells.size + 1) / 2
-        else -> maxOf(1, cells.size)
-    }
-    val lastRow = (cells.size - 1).coerceAtLeast(0) / columns
-    val fold = if (lastRow == 0) 0f else (cells[lastRow * columns].visible * 2f).coerceAtMost(1f)
-    val rows = (lastRow - 1 + fold).coerceAtLeast(0f)
-    val pitch = (if (history) 14f else minOf(28f, 68f / rows.coerceAtLeast(1f))) * unit
-    val bottom = y + rows * pitch / 2f
-    var widest = 1f
-    for (row in 0..lastRow) {
-        var width = 0f
-        for (i in row * columns until minOf(cells.size, (row + 1) * columns)) width += cells[i].width
-        widest = maxOf(widest, width)
-    }
-    // Fit follows the damped advances, including partial grouping gaps and new rows.
-    val fit = (end - start) / widest
-    val cap = line.em * unit
-    val rowLimit = cap + (minOf(cap, pitch) - cap) * rows.coerceAtMost(1f)
-    val scale = minOf(rowLimit / paint.textSize, fit)
+    val layout = LineLayout(line, width, unit, paint.textSize)
+    val y = layout.y
+    val end = layout.end
+    val columns = layout.columns
+    val lastRow = layout.lastRow
+    val rows = layout.rows
+    val pitch = layout.pitch
+    val bottom = layout.bottom
+    val widest = layout.widest
+    val scale = layout.scale
     Canvas(modifier) {
         val canvas = drawContext.canvas.nativeCanvas
         if (line.approx > 0f && cells.isNotEmpty()) {
@@ -395,8 +466,9 @@ private fun DisplayLine(
         if (line.caret > 0f && blink > 0f) {
             val height = digit.height * scale * blink * line.caret
             val width = minOf(2.4f * unit, height)
+            val point = caretPosition?.invoke() ?: Offset(end + 4f * unit, bottom)
             drawRoundRect(CalcPalette.KeyEquals.copy(alpha = line.caret),
-                Offset(end + 4f * unit, bottom - height / 2f),
+                Offset(point.x, point.y - height / 2f),
                 Size(width, height), CornerRadius(width / 2f))
         }
     }
@@ -409,10 +481,10 @@ private fun DisplayLine(
             val origin = Offset(end + x * scale, baseline)
             val opacity = line.opacity * visible
             if (focus.outgoing > 0f && cell.previous != null) {
-                FocusGlyph(measurer, font, cell.previous, origin, scale, line.color, opacity, blurDp, focus.outgoing)
+                FocusGlyph(measurer, font, cell.previous, origin, scale, line.color, opacity, if (blurDp == 0f) 2.5f else blurDp, focus.outgoing)
             }
             if (focus.incoming > 0f) {
-                FocusGlyph(measurer, font, cell.mark, origin, scale, line.color, opacity, blurDp, focus.incoming)
+                FocusGlyph(measurer, font, cell.mark, origin, scale, line.color, opacity, if (blurDp == 0f) 2.5f else blurDp, focus.incoming)
             }
         }
     }

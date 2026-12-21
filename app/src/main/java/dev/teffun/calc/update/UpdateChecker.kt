@@ -10,7 +10,8 @@ import java.net.URL
 const val GITHUB_OWNER = "supeston"
 const val GITHUB_REPO = "Calc"
 const val GITHUB_REPO_URL = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO"
-const val GITHUB_RELEASES_API = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=20"
+const val RELEASE_PAGE_SIZE = 10
+const val GITHUB_RELEASES_API = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=$RELEASE_PAGE_SIZE"
 const val APK_MIME_TYPE = "application/vnd.android.package-archive"
 
 enum class UpdateErrorReason {
@@ -49,7 +50,20 @@ data class ReleaseInfo(
 sealed interface ReleaseFeedState {
     data object Idle : ReleaseFeedState
     data object Loading : ReleaseFeedState
-    data class Loaded(val releases: List<ReleaseInfo>) : ReleaseFeedState
+    data class Loaded(
+        val releases: List<ReleaseInfo>,
+        val nextPage: Int? = null,
+        val loadingMore: Boolean = false,
+        val appendError: ReleasesFetchResult.Failure? = null
+    ) : ReleaseFeedState {
+        fun append(result: ReleasesFetchResult): Loaded = when (result) {
+            is ReleasesFetchResult.Success -> copy(
+                releases = (releases + result.releases).distinctBy { it.tagName },
+                nextPage = result.nextPage, loadingMore = false, appendError = null
+            )
+            is ReleasesFetchResult.Failure -> copy(loadingMore = false, appendError = result)
+        }
+    }
     data class Error(
         val reason: UpdateErrorReason,
         val httpCode: Int? = null
@@ -57,7 +71,7 @@ sealed interface ReleaseFeedState {
 }
 
 sealed interface ReleasesFetchResult {
-    data class Success(val releases: List<ReleaseInfo>) : ReleasesFetchResult
+    data class Success(val releases: List<ReleaseInfo>, val nextPage: Int? = null) : ReleasesFetchResult
     data class Failure(
         val reason: UpdateErrorReason,
         val httpCode: Int? = null
@@ -104,10 +118,24 @@ sealed interface UpdateState {
 object UpdateChecker {
     private val PreferredApkRegex = Regex("""^Calc-.*\.apk$""", RegexOption.IGNORE_CASE)
 
-    suspend fun fetchReleases(currentVersion: String): ReleasesFetchResult = withContext(Dispatchers.IO) {
+    internal fun pageUrl(page: Int): String {
+        require(page > 0)
+        return "$GITHUB_RELEASES_API&page=$page"
+    }
+
+    internal fun parsePage(body: String, page: Int, link: String?): ReleasesFetchResult {
+        val releases = parseReleasesJson(body).distinctBy { it.tagName }.take(RELEASE_PAGE_SIZE)
+        val next = if (link?.contains("rel=\"next\"") == true) page + 1 else null
+        if (page == 1 && releases.isEmpty() && next == null) {
+            return ReleasesFetchResult.Failure(UpdateErrorReason.NO_RELEASES)
+        }
+        return ReleasesFetchResult.Success(releases, next)
+    }
+
+    suspend fun fetchReleases(currentVersion: String, page: Int = 1): ReleasesFetchResult = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
         try {
-            val url = URL(GITHUB_RELEASES_API)
+            val url = URL(pageUrl(page))
             connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 8000
@@ -125,12 +153,9 @@ object UpdateChecker {
             }
 
             val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val releases = parseReleasesJson(body)
-            if (releases.isEmpty()) {
-                ReleasesFetchResult.Failure(UpdateErrorReason.NO_RELEASES)
-            } else {
-                ReleasesFetchResult.Success(releases)
-            }
+            parsePage(body, page, connection.getHeaderField("Link"))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (_: IllegalArgumentException) {
             ReleasesFetchResult.Failure(UpdateErrorReason.PARSE_ERROR)
         } catch (_: Exception) {

@@ -22,6 +22,20 @@ data class ReleaseSection(
 data class ParsedReleaseNotes(
     val sections: List<ReleaseSection>
 ) {
+    // Count visible words only. Markdown bullets, formatting and link URLs are not content.
+    val preview: String? by lazy {
+        val words = sections.asSequence().flatMap { it.items.asSequence() }
+            .flatMap { item -> word.findAll(item).map { it.value } }
+            .filter { token -> token.any(Char::isLetterOrDigit) }
+            .take(101).toList()
+        if (words.size <= 100) null
+        else words.take(28).joinToString(" ").replace("**", "").replace("`", "").trimEnd('.', ',') + "…"
+    }
+
+    private companion object {
+        val word = Regex("""[^\s\p{Z}]+""")
+    }
+
     val isEmpty: Boolean
         get() = sections.isEmpty()
 

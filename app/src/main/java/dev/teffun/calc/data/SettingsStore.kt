@@ -2,6 +2,7 @@ package dev.teffun.calc.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -11,9 +12,15 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.teffun.calc.engine.DecimalSeparator
 import dev.teffun.calc.engine.RoundingOption
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -42,7 +49,10 @@ data class CalcSettings(
     val roundingOption: RoundingOption = RoundingOption.SMART,
     val thousandsGrouping: Boolean = true,
     val swipeToDelete: Boolean = true,
-    val saveHistory: Boolean = true
+    val saveHistory: Boolean = true,
+    val liveAnswers: Boolean = true,
+    val showSteps: Boolean = true,
+    val numberScrubbing: Boolean = true
 )
 
 data class HistoryEntry(
@@ -50,12 +60,16 @@ data class HistoryEntry(
     val expression: String,
     val result: String,
     val isRounded: Boolean,
-    val timestamp: Long
+    val timestamp: Long,
+    val exactValue: String? = null,
+    val rawExpression: String? = null
 )
 
 private val Context.calcDataStore: DataStore<Preferences> by preferencesDataStore(name = "calc_prefs")
 
-class SettingsStore(private val context: Context) {
+class SettingsStore internal constructor(private val dataStore: DataStore<Preferences>) {
+    constructor(context: Context) : this(context.calcDataStore)
+
     private object Keys {
         val HAPTIC_SCOPE = stringPreferencesKey("haptic_scope")
         val HAPTIC_CHANNEL = stringPreferencesKey("haptic_channel")
@@ -66,25 +80,40 @@ class SettingsStore(private val context: Context) {
         val GROUPING = booleanPreferencesKey("thousands_grouping")
         val SWIPE_DELETE = booleanPreferencesKey("swipe_to_delete")
         val SAVE_HISTORY = booleanPreferencesKey("save_history")
+        val LIVE_ANSWERS = booleanPreferencesKey("live_answers")
+        val SHOW_STEPS = booleanPreferencesKey("show_steps")
+        val NUMBER_SCRUBBING = booleanPreferencesKey("number_scrubbing")
         val HISTORY_JSON = stringPreferencesKey("history_json")
     }
 
-    val settingsFlow: Flow<CalcSettings> = context.calcDataStore.data
+    val settingsFlow: Flow<CalcSettings> = dataStore.data
         .catch { e ->
             if (e is IOException) emit(emptyPreferences())
             else throw e
         }
         .map { prefs -> readSettings(prefs) }
 
-    val historyFlow: Flow<List<HistoryEntry>> = context.calcDataStore.data
+    val historyFlow: Flow<List<HistoryEntry>> = dataStore.data
         .catch { e ->
             if (e is IOException) emit(emptyPreferences())
             else throw e
         }
-        .map { prefs -> decodeHistory(prefs[Keys.HISTORY_JSON].orEmpty()) }
+        .map { prefs -> prefs[Keys.HISTORY_JSON].orEmpty() }
+        .distinctUntilChanged()
+        .map(::decodeHistory)
+        .flowOn(Dispatchers.IO)
+
+    private val writes = Mutex()
+
+    // DataStore runs the transform in the caller's context. Keep JSON work off the main looper.
+    private suspend fun edit(transform: (MutablePreferences) -> Unit) {
+        writes.withLock {
+            withContext(Dispatchers.IO) { dataStore.edit { transform(it) } }
+        }
+    }
 
     suspend fun updateSettings(transform: (CalcSettings) -> CalcSettings) {
-        context.calcDataStore.edit { prefs ->
+        edit { prefs ->
             val next = transform(readSettings(prefs))
             prefs[Keys.HAPTIC_SCOPE] = next.hapticScope.name
             prefs[Keys.HAPTIC_CHANNEL] = next.hapticChannel.name
@@ -95,13 +124,25 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.GROUPING] = next.thousandsGrouping
             prefs[Keys.SWIPE_DELETE] = next.swipeToDelete
             prefs[Keys.SAVE_HISTORY] = next.saveHistory
+            prefs[Keys.LIVE_ANSWERS] = next.liveAnswers
+            prefs[Keys.SHOW_STEPS] = next.showSteps
+            prefs[Keys.NUMBER_SCRUBBING] = next.numberScrubbing
         }
     }
 
     suspend fun saveHistory(entries: List<HistoryEntry>) {
-        context.calcDataStore.edit { prefs ->
+        edit { prefs ->
             prefs[Keys.HISTORY_JSON] = encodeHistory(entries.take(MAX_HISTORY_ITEMS))
         }
+    }
+
+    suspend fun updateHistory(transform: (List<HistoryEntry>) -> List<HistoryEntry>): List<HistoryEntry> {
+        var updated = emptyList<HistoryEntry>()
+        edit { prefs ->
+            updated = transform(decodeHistory(prefs[Keys.HISTORY_JSON].orEmpty())).take(MAX_HISTORY_ITEMS)
+            prefs[Keys.HISTORY_JSON] = encodeHistory(updated)
+        }
+        return updated
     }
 
     private fun readSettings(prefs: Preferences): CalcSettings = CalcSettings(
@@ -117,7 +158,10 @@ class SettingsStore(private val context: Context) {
             ?: RoundingOption.SMART,
         thousandsGrouping = prefs[Keys.GROUPING] ?: true,
         swipeToDelete = prefs[Keys.SWIPE_DELETE] ?: true,
-        saveHistory = prefs[Keys.SAVE_HISTORY] ?: true
+        saveHistory = prefs[Keys.SAVE_HISTORY] ?: true,
+        liveAnswers = prefs[Keys.LIVE_ANSWERS] ?: true,
+        showSteps = prefs[Keys.SHOW_STEPS] ?: true,
+        numberScrubbing = prefs[Keys.NUMBER_SCRUBBING] ?: true
     )
 
     private fun encodeHistory(entries: List<HistoryEntry>): String {
@@ -130,6 +174,8 @@ class SettingsStore(private val context: Context) {
                     put("result", entry.result)
                     put("isRounded", entry.isRounded)
                     put("timestamp", entry.timestamp)
+                    put("exactValue", entry.exactValue)
+                    put("rawExpression", entry.rawExpression)
                 }
             )
         }
@@ -147,7 +193,9 @@ class SettingsStore(private val context: Context) {
                     expression = obj.getString("expression"),
                     result = obj.getString("result"),
                     isRounded = obj.optBoolean("isRounded", false),
-                    timestamp = obj.optLong("timestamp", 0L)
+                    timestamp = obj.optLong("timestamp", 0L),
+                    exactValue = obj.optString("exactValue").takeIf { it.isNotBlank() },
+                    rawExpression = obj.optString("rawExpression").takeIf { it.isNotBlank() }
                 )
             }
         }.getOrDefault(emptyList())

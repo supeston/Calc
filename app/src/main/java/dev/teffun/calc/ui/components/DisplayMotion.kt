@@ -19,7 +19,9 @@ internal data class DisplayContent(
     val edit: Int,
     val firstTokenId: Long? = null,
     val restoreTick: Int = 0,
-    val clearTick: Int = 0
+    val clearTick: Int = 0,
+    val badge: Float = 0f,
+    val answerIndex: Int = 0
 )
 
 private const val SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
@@ -115,7 +117,8 @@ internal data class Line(
     val opacity: Float = 1f,
     val editable: Boolean = false,
     val inset: Float = 3f,
-    val outgoing: Line? = null
+    val outgoing: Line? = null,
+    val badge: Float = 0f
 )
 
 internal data class Scene(
@@ -126,7 +129,8 @@ internal data class Scene(
     val firstTokenId: Long?,
     val restoreTick: Int,
     val clearTick: Int,
-    val pen: Float = 1f
+    val pen: Float = 1f,
+    val answerIndex: Int = 0
 )
 
 private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
@@ -149,14 +153,16 @@ internal fun DisplayFont.scene(content: DisplayContent, previous: Scene? = null)
         upper = Line(line(content.history), 14f, 18f, CalcPalette.TextSecondary),
         main = Line(line(content.expression), 75f, 62f, primaryColor,
             caret = if (result) 0f else 1f, approx = if (result && content.rounded) 1f else 0f,
-            editable = !result, inset = 10f),
+            editable = !result, inset = 10f, badge = if (result) content.badge else 0f),
         lower = Line(line(content.preview), 143f, if (content.error) 19f else 30f,
             if (content.error) CalcPalette.ErrorSoft else CalcPalette.TextSecondary,
-            approx = if (!result && content.rounded) 1f else 0f),
+            approx = if (!result && content.rounded) 1f else 0f,
+            badge = if (!result) content.badge else 0f),
         committed = result,
         firstTokenId = content.firstTokenId,
         restoreTick = content.restoreTick,
-        clearTick = content.clearTick
+        clearTick = content.clearTick,
+        answerIndex = content.answerIndex
     )
 }
 
@@ -240,7 +246,7 @@ private fun MutableList<Slot>.number(a: List<Cell>, b: List<Cell>) {
 private fun Line.interpolate(target: Line, t: Float, text: Run = run) = Line(
     text, mix(y, target.y, t), mix(em, target.em, t), lerp(color, target.color, t),
     mix(caret, target.caret, t), mix(approx, target.approx, t), mix(opacity, target.opacity, t),
-    target.editable, mix(inset, target.inset, t)
+    target.editable, mix(inset, target.inset, t), badge = mix(badge, target.badge, t)
 )
 
 // Expression edits are positional. Results and the left operand in repeated history
@@ -263,6 +269,16 @@ private class LineMotion(
             if (numeric) {
                 val tail = suffix.count { !it.isWhitespace() }
                 number(a.cells.dropLast(tail), b.cells.dropLast(tail))
+                align(a.cells.takeLast(tail), b.cells.takeLast(tail))
+            } else if (from.editable && to.editable && a.cells.size != b.cells.size) {
+                val common = minOf(a.cells.size, b.cells.size)
+                var prefix = 0
+                while (prefix < common && a.cells[prefix].mark == b.cells[prefix].mark) prefix++
+                var tail = 0
+                while (tail < common - prefix &&
+                    a.cells[a.cells.lastIndex - tail].mark == b.cells[b.cells.lastIndex - tail].mark
+                ) tail++
+                align(a.cells.dropLast(tail), b.cells.dropLast(tail))
                 align(a.cells.takeLast(tail), b.cells.takeLast(tail))
             } else align(a.cells, b.cells)
         }
@@ -309,12 +325,13 @@ internal class DisplayMotion(
     private val promote = !reset && end.committed && !start.committed &&
         start.lower.run.text == end.main.run.text && start.lower.run.cells.isNotEmpty()
     private val repeat = start.committed && end.committed
+    private val switching = start.answerIndex != end.answerIndex
     private val main = if (promote) LineMotion(start.lower, end.main, numeric = true)
-        else LineMotion(start.main, end.main, numeric = repeat,
+        else LineMotion(start.main, end.main, numeric = repeat && !switching,
             replace = reset || (!repeat && end.committed && start.main.run.text != end.main.run.text))
     private val history = LineMotion(start.upper, end.upper, numeric = repeat,
         history = true, replace = reset)
-    private val preview = LineMotion(start.lower, end.lower, numeric = true,
+    private val preview = LineMotion(start.lower, end.lower, numeric = !switching,
         replace = reset || start.lower.em != end.lower.em)
     private val solve = if (promote) LineMotion(start.main, end.upper) else null
     private val clearedPreview = if (promote) end.lower.copy(run = font.line("")) else end.lower
@@ -343,7 +360,7 @@ internal class DisplayMotion(
         // Width follows the spring. Focus windows are measured in elapsed time.
         val focus = if (main.replaces || history.replaces) GlyphFocus(ms / duration) else null
         val primary = main.at(t, focus)
-        val lower = preview.at(t)
+        val lower = preview.at(t, if (switching) GlyphFocus(ms / duration) else null)
         val room = ((lower.y - primary.y - 45f) / 20f).coerceIn(0f, 1f)
         return end.copy(upper = history.at(t, focus), main = primary,
             lower = lower.copy(opacity = lower.opacity * room))

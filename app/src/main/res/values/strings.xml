@@ -19,6 +19,21 @@
     <string name="cd_equals">Равно</string>
 
     <string name="copied_notice">Скопировано</string>
+    <string name="paste">Вставить</string>
+    <string name="paste_invalid">Нет подходящего выражения</string>
+    <string name="cycle_answer">Изменить вид ответа</string>
+    <string name="copy_delta">Скопировать сумму изменения</string>
+    <string name="edit_expression">Вернуть в строку ввода</string>
+    <string name="steps_empty">Число уже записано</string>
+    <string name="section_tools">Работа с примером</string>
+    <string name="live_answers">Живой ответ</string>
+    <string name="live_answers_description">Нажми на подсказку слева, чтобы сменить вид ответа или скопировать сумму скидки</string>
+    <string name="steps">По действиям</string>
+    <string name="steps_description">Нажми на пример над ответом или в истории, чтобы увидеть ход решения</string>
+    <string name="scrubbing">Подбор числа</string>
+    <string name="scrubbing_description">Удерживай число и веди вверх или вниз, чтобы менять последний разряд</string>
+    <string name="changelog_expand">Читать полностью</string>
+    <string name="changelog_collapse">Свернуть</string>
     <string name="clipboard_label">Результат вычисления</string>
 
     <string name="history_title">История</string>
@@ -48,7 +63,7 @@
     <string name="haptic_channel_alarm">Будильник</string>
     <string name="haptic_channel_system">Система</string>
     <string name="swipe_delete_title">Свайп для удаления</string>
-    <string name="swipe_delete_subtitle">Свайп влево стирает символ</string>
+    <string name="swipe_delete_subtitle">Влево — стереть символ. Вправо всегда можно отменить действие</string>
 
     <string name="section_calculations">Вычисления</string>
     <string name="decimal_separator_title">Десятичный разделитель</string>

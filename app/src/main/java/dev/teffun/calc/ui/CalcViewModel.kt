@@ -10,6 +10,10 @@ import dev.teffun.calc.data.HapticChannel
 import dev.teffun.calc.data.HapticScope
 import dev.teffun.calc.data.HistoryEntry
 import dev.teffun.calc.data.SettingsStore
+import dev.teffun.calc.engine.AnswerFormats
+import dev.teffun.calc.engine.CalculationStep
+import dev.teffun.calc.engine.ClipboardText
+import dev.teffun.calc.engine.LiveAnswer
 import dev.teffun.calc.engine.DecimalSeparator
 import dev.teffun.calc.engine.DisplayGlyph
 import dev.teffun.calc.engine.EvalOutcome
@@ -37,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 import java.math.BigDecimal
@@ -45,11 +50,16 @@ data class ResultPrefix(
     val value: BigDecimal,
     val length: Int,
     val lastId: Long,
-    val forceRounded: Boolean = false
+    val forceRounded: Boolean = false,
+    val lastStep: CalculationStep? = null
 )
 
 data class CalcUiState(
     val tokens: List<RawGlyph> = emptyList(),
+    val cursor: Int = tokens.size,
+    val previousRaw: String? = null,
+    val answerIndex: Int = 0,
+    val liveAnswer: LiveAnswer? = null,
     val glyphs: List<DisplayGlyph> = emptyList(),
     val resultPrefix: ResultPrefix? = null,
     val resultLabel: String = "",
@@ -69,6 +79,12 @@ data class CalcUiState(
     val releasesState: ReleaseFeedState = ReleaseFeedState.Idle,
     val copyNoticeTick: Int = 0
 ) {
+    val prefixSlots get() = resultLabel.count { !it.isWhitespace() }
+    val hiddenDigits get() = (resultPrefix?.length ?: 0) - prefixSlots
+    val visibleLength get() = tokens.size - hiddenDigits
+    val rawCursor get() = cursor + hiddenDigits
+    val answer get() = liveAnswer?.forms?.getOrNull(answerIndex)
+
     val rawExpression: String
         get() = tokens.joinToString("") { it.ch.toString() }
 
@@ -79,8 +95,12 @@ data class CalcUiState(
         get() = tokens.isEmpty()
 }
 
-class CalcViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = SettingsStore(application)
+class CalcViewModel internal constructor(
+    application: Application,
+    private val store: SettingsStore
+) : AndroidViewModel(application) {
+    constructor(application: Application) : this(application, SettingsStore(application))
+
     val haptics = HapticEngine(application)
 
     private val _state = MutableStateFlow(CalcUiState())
@@ -90,15 +110,20 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     val pendingInstallIntent: SharedFlow<Intent> = _pendingInstallIntent.asSharedFlow()
 
     private var downloadJob: Job? = null
+    private var feedJob: Job? = null
     private var activeUpdateRelease: ReleaseInfo? = null
 
     private var nextTokenId = 1L
     private var lastRepeatOp: RepeatOperation? = null
     private var lastResultValue: BigDecimal? = null
 
+    private var settingsEdited = false
+    private var historyEdits = 0
+
     init {
         viewModelScope.launch {
-            store.settingsFlow.collect { loaded ->
+            val loaded = store.settingsFlow.first()
+            if (!settingsEdited) {
                 _state.update { current ->
                     recompute(current.copy(settings = loaded), skipPreview = current.justEvaluated)
                 }
@@ -106,7 +131,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             store.historyFlow.collect { entries ->
-                _state.update { it.copy(history = entries) }
+                if (historyEdits == 0) _state.update { it.copy(history = entries) }
             }
         }
         viewModelScope.launch {
@@ -116,259 +141,206 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onDigit(digit: Char) {
-        if (!digit.isDigit()) return
+    private data class Edit(
+        val state: CalcUiState,
+        val repeat: RepeatOperation?,
+        val result: BigDecimal?
+    )
+
+    private val undo = ArrayDeque<Edit>()
+
+    private fun checkpoint() {
+        if (undo.size == 64) undo.removeFirst()
+        val current = _state.value
+        undo.addLast(Edit(current.copy(history = emptyList(), releasesState = ReleaseFeedState.Idle),
+            lastRepeatOp, lastResultValue))
+    }
+
+    fun onUndo(): Boolean {
+        val edit = undo.removeLastOrNull() ?: return false
+        lastRepeatOp = edit.repeat
+        lastResultValue = edit.result
+        _state.update { now ->
+            val old = edit.state
+            val restored = recompute(old.copy(
+                settings = now.settings, history = now.history, updateState = now.updateState,
+                releasesState = now.releasesState, copyNoticeTick = now.copyNoticeTick,
+                clearTick = now.clearTick, restoreTick = now.restoreTick, commitTick = now.commitTick,
+                editTick = now.editTick + 1
+            ), skipPreview = old.justEvaluated)
+            if (old.justEvaluated && old.previewOutcome is EvalOutcome.Error) {
+                restored.copy(previewOutcome = old.previewOutcome)
+            } else restored
+        }
+        return true
+    }
+
+    fun onMoveCursor(slot: Int): Boolean {
+        val current = _state.value
+        if (current.justEvaluated || current.isEmpty) return false
+        val target = slot.coerceIn(0, current.visibleLength)
+        if (target == current.cursor) return false
+        _state.update { it.copy(cursor = target, editTick = it.editTick + 1) }
+        return true
+    }
+
+    fun onCycleAnswer() {
         _state.update { current ->
-            val base = if (current.justEvaluated) {
-                lastRepeatOp = null
-                lastResultValue = null
-                emptyList()
-            } else {
-                current.tokens
-            }
-
-            val nextTokens = if (shouldReplaceLeadingZero(base)) {
-                base.dropLast(1) + RawGlyph(nextId(), digit)
-            } else if (base.size < current.inputLimit) {
-                base + RawGlyph(nextId(), digit)
-            } else {
-                base
-            }
-
-            recompute(
-                current.copy(
-                    tokens = nextTokens,
-                    previousExpression = if (current.justEvaluated) null else current.previousExpression,
-                    justEvaluated = false,
-                    lastRoundedFlag = false,
-                    editTick = current.editTick + 1
-                )
-            )
+            val answer = current.liveAnswer ?: return@update current
+            current.copy(answerIndex = (current.answerIndex + 1) % answer.forms.size)
         }
     }
 
-    fun onDecimal() {
-        _state.update { current ->
-            val base = if (current.justEvaluated) {
-                lastRepeatOp = null
-                lastResultValue = null
-                emptyList()
-            } else {
-                current.tokens
-            }
-            if (currentNumberHasDecimal(base) || base.size >= current.inputLimit) {
-                return@update current
-            }
-            val last = base.lastOrNull()?.ch
-            val prefixZero = last == null || ExpressionEngine.isOperator(last) || last == '('
-            if (prefixZero && base.size + 2 > current.inputLimit) return@update current
-            val added = buildList {
-                if (prefixZero) add(RawGlyph(nextId(), '0'))
-                add(RawGlyph(nextId(), '.'))
-            }
-            recompute(
-                current.copy(
-                    tokens = base + added,
-                    previousExpression = if (current.justEvaluated) null else current.previousExpression,
-                    justEvaluated = false,
-                    lastRoundedFlag = false,
-                    editTick = current.editTick + 1
-                )
-            )
+    fun onPaste(source: CharSequence): Boolean {
+        if (!_state.value.isEmpty) return false
+        val raw = ClipboardText.normalize(source, MAX_EXPRESSION_LENGTH) ?: return false
+        replaceInput(_state.value, raw.map { RawGlyph(nextId(), it) }, raw.length)
+        return true
+    }
+
+    private fun CalcUiState.editable(fresh: Boolean = false, touchPrefix: Boolean = false): CalcUiState {
+        if (fresh && justEvaluated) return copy(tokens = emptyList(), cursor = 0,
+            resultPrefix = null, resultLabel = "", previousExpression = null, previousRaw = null)
+        if (resultPrefix == null || !touchPrefix) return this
+        val raw = ExpressionEngine.rawFromDisplay(resultLabel) ?: return this
+        val visible = raw.mapIndexed { index, ch ->
+            val old = tokens.getOrNull(index)
+            if (old?.ch == ch) old else RawGlyph(nextId(), ch)
+        }
+        val position = if (cursor >= prefixSlots) raw.length + cursor - prefixSlots
+            else cursor.coerceAtMost(raw.length)
+        return copy(tokens = visible + tokens.drop(resultPrefix.length), resultPrefix = null,
+            resultLabel = "", cursor = position, previousExpression = null, previousRaw = null)
+    }
+
+    private fun replaceInput(
+        base: CalcUiState, tokens: List<RawGlyph>, position: Int, swapped: Boolean = false,
+        clear: Boolean = false, saveUndo: Boolean = true
+    ) {
+        if (saveUndo) checkpoint()
+        lastRepeatOp = null
+        lastResultValue = null
+        _state.update { now ->
+            recompute(now.copy(
+                tokens = tokens, resultPrefix = base.resultPrefix,
+                previousExpression = base.previousExpression, previousRaw = base.previousRaw,
+                cursor = position, justEvaluated = false, lastRoundedFlag = false, answerIndex = 0,
+                editTick = now.editTick + 1, clearTick = now.clearTick + if (clear) 1 else 0,
+                operatorSwapTick = now.operatorSwapTick + if (swapped) 1 else 0
+            ))
         }
     }
 
-    fun onOperator(op: Char) {
-        if (!ExpressionEngine.isOperator(op)) return
-        _state.update { current ->
-            val base = current.tokens
-            var swapped = false
-            val nextTokens = when {
-                base.isEmpty() -> {
-                    if (op == ExpressionEngine.OP_SUB) listOf(RawGlyph(nextId(), op)) else base
+    private fun insert(ch: Char) {
+        val current = _state.value
+        val number = ch.isDigit() || ch == '.'
+        if (current.justEvaluated && ch == ')') return
+        val base = current.editable(fresh = number || ch == '(',
+            touchPrefix = current.cursor < current.prefixSlots ||
+                number && current.cursor == current.prefixSlots)
+        val position = base.rawCursor
+        val left = base.tokens.take(position)
+        val right = base.tokens.drop(position)
+        val last = left.lastOrNull()?.ch
+        val next = right.firstOrNull()?.ch
+        var swapped = false
+        var removed = 0
+        var added = listOf(RawGlyph(nextId(), ch))
+        when {
+            ch.isDigit() -> {
+                if (shouldReplaceLeadingZero(left) && next?.isDigit() != true) removed = 1
+            }
+            ch == '.' -> {
+                if (currentNumberHasDecimal(left) || currentNumberHasDecimal(right.asReversed())) return
+                if (last == null || ExpressionEngine.isOperator(last) || last == '(') {
+                    added = listOf(RawGlyph(nextId(), '0')) + added
                 }
-                base.size == 1 && base[0].ch == ExpressionEngine.OP_SUB -> {
-                    if (op != ExpressionEngine.OP_SUB) emptyList() else base
+            }
+            ch == ')' -> {
+                val raw = left.joinToString("") { it.ch.toString() }
+                if (last == null || ExpressionEngine.chooseSmartParen(raw) != ')' || last == '.') return
+            }
+            ch == '%' -> {
+                if (last == null || ExpressionEngine.isOperator(last) || last == '(' || last == '.') return
+            }
+            ExpressionEngine.isOperator(ch) -> when {
+                last == null || last == '(' -> if (ch != '−') return
+                left.size == 1 && last == '−' -> {
+                    if (ch == '−') return
+                    removed = 1
+                    added = emptyList()
                 }
-                else -> {
-                    val last = base.last()
-                    when {
-                        last.ch == '(' -> {
-                            if (op == ExpressionEngine.OP_SUB) base + RawGlyph(nextId(), op) else base
-                        }
-                        ExpressionEngine.isOperator(last.ch) -> {
-                            if (op == ExpressionEngine.OP_SUB &&
-                                (last.ch == ExpressionEngine.OP_MUL || last.ch == ExpressionEngine.OP_DIV)
-                            ) {
-                                base + RawGlyph(nextId(), op)
-                            } else if (last.ch == ExpressionEngine.OP_SUB &&
-                                base.size >= 2 &&
-                                (base[base.size - 2].ch == ExpressionEngine.OP_MUL ||
-                                    base[base.size - 2].ch == ExpressionEngine.OP_DIV)
-                            ) {
-                                swapped = true
-                                base.dropLast(2) + RawGlyph(base[base.size - 2].id, op)
-                            } else if (last.ch == op) {
-                                base
-                            } else {
-                                swapped = true
-                                base.dropLast(1) + RawGlyph(last.id, op)
-                            }
-                        }
-                        last.ch == '.' -> {
-                            base.dropLast(1) + RawGlyph(nextId(), op)
-                        }
-                        base.size < current.inputLimit -> {
-                            base + RawGlyph(nextId(), op)
-                        }
-                        else -> base
+                ExpressionEngine.isOperator(last) -> {
+                    val unary = last == '−' && left.getOrNull(left.size - 2)?.ch in listOf('×', '÷')
+                    val addSign = ch == '−' && last in "×÷"
+                    if (!addSign) {
+                        if (last == ch && !unary) return
+                        removed = if (unary) 2 else 1
+                        swapped = true
+                        added = listOf(RawGlyph(left[position - removed].id, ch))
                     }
                 }
-            }
-
-            if (nextTokens == base || nextTokens.size > current.inputLimit) return@update current
-            lastRepeatOp = null
-            lastResultValue = null
-            recompute(
-                current.copy(
-                    tokens = nextTokens,
-                    justEvaluated = false,
-                    lastRoundedFlag = false,
-                    operatorSwapTick = if (swapped) current.operatorSwapTick + 1 else current.operatorSwapTick,
-                    editTick = current.editTick + 1
-                )
-            )
-        }
-    }
-
-    fun onParen(paren: Char) {
-        if (paren != '(' && paren != ')') return
-        _state.update { current ->
-            val base = if (current.justEvaluated) {
-                if (paren == ')') return@update current
-                lastRepeatOp = null
-                lastResultValue = null
-                emptyList()
-            } else {
-                current.tokens
-            }
-            if (base.size >= current.inputLimit) return@update current
-            if (paren == ')') {
-                val raw = base.joinToString("") { it.ch.toString() }
-                val last = base.lastOrNull()?.ch ?: return@update current
-                if (ExpressionEngine.countUnclosedParens(raw) <= 0 ||
-                    ExpressionEngine.isOperator(last) ||
-                    last == '(' ||
-                    last == '.'
-                ) {
-                    return@update current
+                last == '.' -> removed = 1
+                next != null && ExpressionEngine.isOperator(next) -> {
+                    val replaced = left + RawGlyph(right.first().id, ch) + right.drop(1)
+                    replaceInput(base, replaced, base.cursor + 1, swapped = true)
+                    return
                 }
             }
-            recompute(
-                current.copy(
-                    tokens = base + RawGlyph(nextId(), paren),
-                    previousExpression = if (current.justEvaluated) null else current.previousExpression,
-                    justEvaluated = false,
-                    lastRoundedFlag = false,
-                    editTick = current.editTick + 1
-                )
-            )
+            ch != '(' -> return
         }
+        val tokens = left.dropLast(removed) + added + right
+        if (tokens.size > base.inputLimit) return
+        replaceInput(base, tokens, base.cursor - removed + added.size, swapped)
     }
 
-    fun onPercent() {
-        _state.update { current ->
-            val base = current.tokens
-            if (base.isEmpty() || base.size >= current.inputLimit) return@update current
-            val last = base.last().ch
-            if (ExpressionEngine.isOperator(last) || last == '(' || last == '.') return@update current
-            lastRepeatOp = null
-            lastResultValue = null
-            recompute(
-                current.copy(
-                    tokens = base + RawGlyph(nextId(), '%'),
-                    justEvaluated = false,
-                    lastRoundedFlag = false,
-                    editTick = current.editTick + 1
-                )
-            )
-        }
-    }
+    fun onDigit(digit: Char) { if (digit.isDigit()) insert(digit) }
+    fun onDecimal() = insert('.')
+    fun onOperator(op: Char) { if (ExpressionEngine.isOperator(op)) insert(op) }
+    fun onParen(paren: Char) { if (paren == '(' || paren == ')') insert(paren) }
+    fun onPercent() = insert('%')
 
     fun onBackspace() {
-        _state.update { current ->
-            if (current.tokens.isEmpty()) return@update current
-            lastRepeatOp = null
-            lastResultValue = null
-            if (current.justEvaluated) {
-                val displayed = current.formattedExpression
-                val isError = current.previewOutcome is EvalOutcome.Error
-                val isScientific = '×' in displayed || 'E' in displayed || 'e' in displayed
-                val editableRaw = if (isError || isScientific) null else ExpressionEngine.rawFromDisplay(displayed)
-                if (editableRaw.isNullOrEmpty() || editableRaw.length == 1) {
-                    return@update recompute(
-                        current.copy(
-                            tokens = emptyList(),
-                            resultPrefix = null,
-                            previousExpression = null,
-                            previewOutcome = EvalOutcome.Empty,
-                            justEvaluated = false,
-                            lastRoundedFlag = false,
-                            clearTick = current.clearTick + 1,
-                            editTick = current.editTick + 1
-                        )
-                    )
-                }
-                val promotedRaw = editableRaw.dropLast(1)
-                val nextTokens = promotedRaw.mapIndexed { index, ch ->
-                    val token = current.tokens.getOrNull(index)
-                    when {
-                        token == null -> RawGlyph(nextId(), ch)
-                        token.ch == ch -> token
-                        else -> token.copy(ch = ch) // Rounding can carry into a surviving digit.
-                    }
-                }
-                return@update recompute(
-                    current.copy(
-                        tokens = nextTokens,
-                        resultPrefix = null,
-                        previousExpression = null,
-                        previewOutcome = EvalOutcome.Empty,
-                        justEvaluated = false,
-                        lastRoundedFlag = false,
-                        editTick = current.editTick + 1
-                    )
-                )
-            }
-            recompute(
-                current.copy(
-                    tokens = current.tokens.dropLast(1),
-                    lastRoundedFlag = false,
-                    editTick = current.editTick + 1
-                )
-            )
+        val current = _state.value
+        if (current.cursor == 0) return
+        if (current.justEvaluated && (current.previewOutcome is EvalOutcome.Error ||
+                '×' in current.resultLabel || current.cursor == 1)) {
+            onClear()
+            return
         }
+        val base = current.editable(touchPrefix = current.cursor <= current.prefixSlots)
+        val index = base.rawCursor - 1
+        if (index !in base.tokens.indices) return
+        replaceInput(base, base.tokens.take(index) + base.tokens.drop(index + 1), base.cursor - 1)
     }
 
     fun onClear() {
-        lastRepeatOp = null
-        lastResultValue = null
-        _state.update { current ->
-            if (current.tokens.isEmpty() && current.previousExpression == null && current.previewOutcome is EvalOutcome.Empty) {
-                return@update current
-            }
-            recompute(
-                current.copy(
-                    tokens = emptyList(),
-                    previousExpression = null,
-                    previewOutcome = EvalOutcome.Empty,
-                    justEvaluated = false,
-                    lastRoundedFlag = false,
-                    clearTick = current.clearTick + 1,
-                    editTick = current.editTick + 1
-                )
-            )
-        }
+        if (_state.value.isEmpty) return
+        replaceInput(CalcUiState(), emptyList(), 0, clear = true)
+    }
+
+    // Absolute displacement keeps the original number stable across carries, signs and reversals.
+    fun onScrub(start: CalcUiState, slot: Int, ticks: Int, first: Boolean): Boolean {
+        if (start.justEvaluated || !start.settings.numberScrubbing) return false
+        val base = start.editable(touchPrefix = slot < start.prefixSlots)
+        val raw = base.rawExpression
+        val index = slot + base.hiddenDigits
+        fun numeric(i: Int) = raw.getOrNull(i)?.let { it.isDigit() || it == '.' } == true
+        if (!numeric(index)) return false
+        var a = index
+        var b = index + 1
+        while (numeric(a - 1)) a--
+        while (numeric(b)) b++
+        if (a > 0 && raw[a - 1] == '−' && (a == 1 || raw[a - 2] in "(+−×÷")) a--
+        val original = raw.substring(a, b).replace('−', '-').toBigDecimalOrNull() ?: return false
+        val next = original + original.ulp() * ticks.toBigDecimal()
+        val text = if (ticks == 0) raw.substring(a, b) else next.toPlainString().replace('-', '−')
+        val tokens = base.tokens.take(a) + text.mapIndexed { i, ch ->
+            if (a + i < b) base.tokens[a + i].copy(ch = ch) else RawGlyph(nextId(), ch)
+        } + base.tokens.drop(b)
+        if (tokens.size > base.inputLimit || tokens == _state.value.tokens) return false
+        replaceInput(base, tokens, a + text.length - base.hiddenDigits, saveUndo = first)
+        return true
     }
 
     fun onEquals() {
@@ -394,19 +366,30 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                         repeat.operand, s.decimalSeparator, s.thousandsGrouping, s.roundingOption
                     ).first
                 }"
-                commitValue(exprLabel, nextOutcome, repeat, s.saveHistory)
+                val repeatRaw = ExpressionEngine.formatRawValueForInput(prevVal) + repeat.operator +
+                    ExpressionEngine.formatRawValueForInput(repeat.operand)
+                commitValue(exprLabel, repeatRaw, nextOutcome, repeat, s.saveHistory)
             } else if (nextOutcome is EvalOutcome.Error) {
                 _state.update { it.copy(previewOutcome = nextOutcome) }
             }
             return
         }
 
-        val raw = current.rawExpression
-        if (raw.isEmpty()) return
+        val raw = ExpressionEngine.prepareExpression(current.rawExpression, autoCloseParens = true) ?: return
         val complete = current.formattedExpression.trimEnd {
             it == ' ' || it == '(' || it == s.decimalSeparator.char || ExpressionEngine.isOperator(it)
         }
-        val formattedExpr = complete + ")".repeat(ExpressionEngine.countUnclosedParens(complete))
+        val chained = if (current.resultPrefix != null && current.previousRaw != null &&
+            current.tokens.size > current.resultPrefix.length &&
+            ExpressionEngine.formatNumber(current.resultPrefix.value, s.decimalSeparator,
+                s.thousandsGrouping, s.roundingOption).second
+        ) {
+            val prior = current.previousExpression?.removeSuffix(" =").orEmpty()
+            if (prior.length in 1..40 && '≈' !in prior && '×' !in current.resultLabel) {
+                "($prior)" + complete.removePrefix(current.resultLabel)
+            } else "≈ $complete"
+        } else complete
+        val formattedExpr = chained + ")".repeat(ExpressionEngine.countUnclosedParens(chained))
         val (outcome, extractedRepeat) = ExpressionEngine.evaluateForCommit(
             expression = raw,
             separator = s.decimalSeparator,
@@ -414,7 +397,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
             rounding = s.roundingOption
         )
         when (outcome) {
-            is EvalOutcome.Value -> commitValue(formattedExpr, outcome, extractedRepeat, s.saveHistory)
+            is EvalOutcome.Value -> commitValue(formattedExpr, raw, outcome, extractedRepeat, s.saveHistory)
             is EvalOutcome.Error -> _state.update { it.copy(previewOutcome = outcome) }
             EvalOutcome.Empty -> Unit
         }
@@ -422,12 +405,14 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun commitValue(
         expressionLabel: String,
+        raw: String,
         outcome: EvalOutcome.Value,
         repeatOp: RepeatOperation?,
         saveHistory: Boolean
     ) {
         val rawResult = ExpressionEngine.formatRawValueForInput(outcome.value)
         val resultTokens = rawResult.map { RawGlyph(nextId(), it) }
+        checkpoint()
         lastRepeatOp = repeatOp
         lastResultValue = outcome.value
 
@@ -436,7 +421,11 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
             val label = ExpressionEngine.compactHistory(expressionLabel, s.decimalSeparator, s.roundingOption)
             val updated = current.copy(
                 tokens = resultTokens,
-                resultPrefix = ResultPrefix(outcome.value, resultTokens.size, resultTokens.last().id),
+                resultPrefix = ResultPrefix(outcome.value, resultTokens.size, resultTokens.last().id,
+                    lastStep = outcome.lastStep),
+                cursor = outcome.formatted.count { !it.isWhitespace() },
+                answerIndex = 0,
+                previousRaw = raw,
                 previousExpression = "$label =",
                 previewOutcome = EvalOutcome.Empty,
                 justEvaluated = true,
@@ -453,23 +442,40 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                 expression = expressionLabel,
                 result = outcome.formatted,
                 isRounded = outcome.isRounded,
-                timestamp = System.currentTimeMillis()
+                timestamp = System.currentTimeMillis(),
+                exactValue = outcome.value.toString(),
+                rawExpression = raw
             )
             val newHistory = (listOf(entry) + _state.value.history).take(SettingsStore.MAX_HISTORY_ITEMS)
             _state.update { it.copy(history = newHistory) }
-            viewModelScope.launch { store.saveHistory(newHistory) }
+            persistHistory { (listOf(entry) + it).take(SettingsStore.MAX_HISTORY_ITEMS) }
         }
     }
 
+    fun onEditExpression(raw: String) {
+        val tokens = raw.map { RawGlyph(nextId(), it) }
+        replaceInput(CalcUiState(), tokens, tokens.size)
+    }
+
     fun onRestoreHistory(entry: HistoryEntry, useResultOnly: Boolean) {
-        val source = if (useResultOnly) entry.result else entry.expression
-        val cleaned = ExpressionEngine.rawFromDisplay(source) ?: return
-        val tokens = cleaned.map { RawGlyph(nextId(), it) }
-        val restored = if (useResultOnly) {
-            val value = cleaned.replace(ExpressionEngine.OP_SUB, '-').toBigDecimalOrNull() ?: return
-            if (value.abs() > BigDecimal("1E100")) return
-            ResultPrefix(value, tokens.size, tokens.last().id, entry.isRounded)
+        val expression = entry.rawExpression ?: ExpressionEngine.rawFromDisplay(entry.expression)
+        val computed = expression?.let {
+            ExpressionEngine.evaluateForCommit(it, DecimalSeparator.DOT, false, RoundingOption.SMART).first
+        } as? EvalOutcome.Value
+        val exact = entry.exactValue?.toBigDecimalOrNull()
+        val value = if (useResultOnly) {
+            exact ?: computed?.value?.takeIf { entry.isRounded } ?:
+                ExpressionEngine.rawFromDisplay(entry.result)?.replace('−', '-')?.toBigDecimalOrNull() ?: return
         } else null
+        if (value != null && (value.scale() !in -100..10000 || value.abs() > BigDecimal("1E100"))) return
+        val cleaned = value?.let(ExpressionEngine::formatRawValueForInput) ?: expression ?: return
+        val tokens = cleaned.map { RawGlyph(nextId(), it) }
+        if (tokens.isEmpty()) return
+        val restored = value?.let {
+            ResultPrefix(it, tokens.size, tokens.last().id, entry.isRounded && exact == null && computed == null,
+                computed?.lastStep)
+        }
+        checkpoint()
         lastRepeatOp = null
         lastResultValue = null
         _state.update { current ->
@@ -477,6 +483,9 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                 current.copy(
                     tokens = tokens,
                     resultPrefix = restored,
+                    cursor = tokens.size,
+                    previousRaw = expression.takeIf { useResultOnly },
+                    answerIndex = 0,
                     previousExpression = if (useResultOnly) {
                         val s = current.settings
                         val label = ExpressionEngine.compactHistory(entry.expression, s.decimalSeparator, s.roundingOption)
@@ -496,12 +505,24 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     fun onDeleteHistoryEntry(id: Long) {
         val next = _state.value.history.filterNot { it.id == id }
         _state.update { it.copy(history = next) }
-        viewModelScope.launch { store.saveHistory(next) }
+        persistHistory { entries -> entries.filterNot { it.id == id } }
     }
 
     fun onClearHistory() {
         _state.update { it.copy(history = emptyList()) }
-        viewModelScope.launch { store.saveHistory(emptyList()) }
+        persistHistory { emptyList() }
+    }
+
+    private fun persistHistory(transform: (List<HistoryEntry>) -> List<HistoryEntry>) {
+        historyEdits++
+        viewModelScope.launch {
+            try {
+                val saved = store.updateHistory(transform)
+                if (historyEdits == 1) _state.update { it.copy(history = saved) }
+            } finally {
+                historyEdits--
+            }
+        }
     }
 
     fun notifyCopied() {
@@ -516,6 +537,9 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     fun setRounding(option: RoundingOption) = updateSetting { it.copy(roundingOption = option) }
     fun setGrouping(enabled: Boolean) = updateSetting { it.copy(thousandsGrouping = enabled) }
     fun setSwipeToDelete(enabled: Boolean) = updateSetting { it.copy(swipeToDelete = enabled) }
+    fun setLiveAnswers(enabled: Boolean) = updateSetting { it.copy(liveAnswers = enabled) }
+    fun setShowSteps(enabled: Boolean) = updateSetting { it.copy(showSteps = enabled) }
+    fun setNumberScrubbing(enabled: Boolean) = updateSetting { it.copy(numberScrubbing = enabled) }
     fun setSaveHistory(enabled: Boolean) = updateSetting { it.copy(saveHistory = enabled) }
 
     fun loadReleasesIfNeeded() {
@@ -537,7 +561,19 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
         fetchReleases(updateCheckStatus = true)
     }
 
+    fun loadMoreReleases() {
+        val feed = _state.value.releasesState as? ReleaseFeedState.Loaded ?: return
+        val page = feed.nextPage ?: return
+        if (feed.loadingMore || feedJob?.isActive == true) return
+        _state.update { it.copy(releasesState = feed.copy(loadingMore = true, appendError = null)) }
+        feedJob = viewModelScope.launch {
+            val result = UpdateChecker.fetchReleases(BuildConfig.VERSION_NAME, page)
+            _state.update { it.copy(releasesState = feed.append(result)) }
+        }
+    }
+
     private fun fetchReleases(updateCheckStatus: Boolean) {
+        feedJob?.cancel()
         if (updateCheckStatus) {
             _state.update {
                 it.copy(
@@ -548,7 +584,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _state.update { it.copy(releasesState = ReleaseFeedState.Loading) }
         }
-        viewModelScope.launch {
+        feedJob = viewModelScope.launch {
             when (val result = UpdateChecker.fetchReleases(BuildConfig.VERSION_NAME)) {
                 is ReleasesFetchResult.Success -> {
                     val evaluated = UpdateChecker.evaluateLatestUpdate(result.releases, BuildConfig.VERSION_NAME)
@@ -559,7 +595,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                             else -> current.updateState
                         }
                         current.copy(
-                            releasesState = ReleaseFeedState.Loaded(result.releases),
+                            releasesState = ReleaseFeedState.Loaded(result.releases, nextPage = result.nextPage),
                             updateState = nextUpdateState
                         )
                     }
@@ -770,6 +806,7 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun updateSetting(transform: (CalcSettings) -> CalcSettings) {
+        settingsEdited = true
         _state.update { current ->
             val updated = current.copy(settings = transform(current.settings))
             recompute(updated, skipPreview = current.justEvaluated)
@@ -807,7 +844,24 @@ class CalcViewModel(application: Application) : AndroidViewModel(application) {
                 rounding = s.roundingOption
             )
         }
+        val answer = if (state.justEvaluated && prefix != null && formatted != null) {
+            EvalOutcome.Value(prefix.value, formatted.first, formatted.second, prefix.lastStep)
+        } else outcome as? EvalOutcome.Value
+        val live = if (s.liveAnswers && answer != null) {
+            AnswerFormats.forValue(answer, s.decimalSeparator, s.thousandsGrouping)
+        } else null
+        val slots = formatted?.first?.count { !it.isWhitespace() } ?: 0
+        val length = state.tokens.size - (prefix?.length ?: 0) + slots
+        val cursor = when {
+            state.justEvaluated -> length
+            prefix != null && state.cursor >= state.prefixSlots -> state.cursor + slots - state.prefixSlots
+            else -> state.cursor
+        }
         return state.copy(
+            cursor = cursor.coerceIn(0, length),
+            liveAnswer = live,
+            answerIndex = state.answerIndex.takeIf { live != null && it in live.forms.indices } ?: 0,
+            previousRaw = state.previousRaw.takeUnless { state.isEmpty },
             glyphs = glyphs,
             resultPrefix = prefix,
             resultLabel = formatted?.first.orEmpty(),

@@ -1,7 +1,19 @@
 package dev.teffun.calc.ui.screens
 
 import android.content.Intent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.testTag
+import dev.teffun.calc.ui.components.ExpressiveSizeSpring
+import kotlinx.coroutines.flow.first
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -112,6 +124,7 @@ fun AboutScreen(
     onRetryUpdate: () -> Unit,
     onRetryReleases: () -> Unit,
     modifier: Modifier = Modifier,
+    onLoadMore: () -> Unit = {},
     currentVersion: String = BuildConfig.VERSION_NAME,
     listState: LazyListState = rememberLazyListState()
 ) {
@@ -143,6 +156,19 @@ fun AboutScreen(
         }
     }
 
+    val loadMore by rememberUpdatedState(onLoadMore)
+    val feed = releasesState as? ReleaseFeedState.Loaded
+    if (feed?.nextPage != null && !feed.loadingMore && feed.appendError == null) {
+        LaunchedEffect(listState, feed.nextPage) {
+            snapshotFlow {
+                val info = listState.layoutInfo
+                val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
+            }.first { it }
+            loadMore()
+        }
+    }
+
     val showStatusCard = updateState is UpdateState.Available ||
         updateState is UpdateState.Downloading ||
         updateState is UpdateState.PermissionRequired ||
@@ -157,14 +183,14 @@ fun AboutScreen(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().testTag("releaseList"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = statusBarTop + ExpandedHeaderHeight + 8.dp,
                 bottom = navBarBottom + 28.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(GroupGap)
         ) {
             item(key = "about_hero_and_status") {
                 Column {
@@ -201,7 +227,7 @@ fun AboutScreen(
             }
 
             item(key = "changelog_section") {
-                Column {
+                Column(Modifier.padding(top = 18.dp)) {
                     SectionLabel(stringResource(R.string.changelog_section_title))
 
                     when (releasesState) {
@@ -290,21 +316,44 @@ fun AboutScreen(
                             }
                         }
 
-                        is ReleaseFeedState.Loaded -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(GroupGap)) {
-                                releasesState.releases.forEachIndexed { index, release ->
-                                    val cmp = UpdateChecker.compareVersions(release.version, currentVersion)
-                                    ReleaseCard(
-                                        release = release,
-                                        isNewer = cmp > 0,
-                                        isInstalled = cmp == 0,
-                                        shape = groupShape(index, releasesState.releases.size),
-                                        onOpenRelease = {
-                                            haptics.trigger(view, settings, HapticRole.CONTROL)
-                                            openUrl(release.htmlUrl)
-                                        }
-                                    )
-                                }
+                        is ReleaseFeedState.Loaded -> Unit
+                    }
+                }
+            }
+
+            if (feed != null) {
+                itemsIndexed(feed.releases, key = { _, release -> "release_${release.tagName}" },
+                    contentType = { _, _ -> "release" }) { index, release ->
+                    val cmp = UpdateChecker.compareVersions(release.version, currentVersion)
+                    ReleaseCard(
+                        release = release,
+                        isNewer = cmp > 0,
+                        isInstalled = cmp == 0,
+                        shape = groupShape(index, feed.releases.size),
+                        onToggle = { haptics.trigger(view, settings, HapticRole.CONTROL) },
+                        onOpenRelease = {
+                            haptics.trigger(view, settings, HapticRole.CONTROL)
+                            openUrl(release.htmlUrl)
+                        },
+                        modifier = Modifier.animateItem(placementSpec = null)
+                    )
+                }
+                if (feed.nextPage != null) {
+                    item(key = "next_page") {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            val error = feed.appendError
+                            if (error != null) {
+                                Text(updateErrorMessage(error.reason, error.httpCode),
+                                    color = CalcPalette.TextSecondary, modifier = Modifier.weight(1f))
+                                FilledTonalButton(onClick = {
+                                    haptics.trigger(view, settings, HapticRole.CONTROL)
+                                    loadMore()
+                                }) { Text(stringResource(R.string.changelog_retry)) }
+                            } else {
+                                CircularProgressIndicator(Modifier.size(18.dp),
+                                    color = CalcPalette.TextSecondary, strokeWidth = 2.dp)
                             }
                         }
                     }
@@ -315,7 +364,7 @@ fun AboutScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
+                        .padding(top = 22.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
@@ -872,13 +921,15 @@ private fun ReleaseCard(
     isNewer: Boolean,
     isInstalled: Boolean,
     shape: androidx.compose.ui.graphics.Shape,
-    onOpenRelease: () -> Unit
+    onOpenRelease: () -> Unit,
+    onToggle: () -> Unit,
+    modifier: Modifier
 ) {
     val dateLabel = remember(release.publishedAt) {
         ReleaseNotesParser.formatRussianDate(release.publishedAt)
     }
 
-    GroupCard(shape = shape) {
+    GroupCard(shape = shape, modifier = modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -947,7 +998,39 @@ private fun ReleaseCard(
                 }
             }
 
-            ParsedReleaseNotesView(notes = release.parsedNotes)
+            val preview = release.parsedNotes.preview
+            if (preview == null) {
+                ParsedReleaseNotesView(notes = release.parsedNotes)
+            } else {
+                var expanded by rememberSaveable(release.tagName) { mutableStateOf(false) }
+                AnimatedContent(
+                    targetState = expanded,
+                    transitionSpec = {
+                        (fadeIn(tween(175, 65)) togetherWith fadeOut(tween(105)))
+                            .using(SizeTransform { _, _ -> ExpressiveSizeSpring })
+                    },
+                    label = "releaseNotes"
+                ) { full ->
+                    if (full) ParsedReleaseNotesView(release.parsedNotes)
+                    else Text(preview, color = CalcPalette.TextSecondary,
+                        style = TextStyle(fontSize = 13.5.sp, lineHeight = 19.sp))
+                }
+                val angle by animateFloatAsState(if (expanded) -90f else 90f,
+                    spring(0.85f, 520f), label = "toggleNotes")
+                Row(
+                    Modifier.clip(CircleShape).background(CalcPalette.KeyDigit)
+                        .testTag("toggle_${release.tagName}")
+                        .clickable { onToggle(); expanded = !expanded }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(stringResource(if (expanded) R.string.changelog_collapse else R.string.changelog_expand),
+                        color = CalcPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Icon(CalcIcons.ChevronRight, null, Modifier.size(16.dp).rotate(angle),
+                        tint = CalcPalette.TextSecondary)
+                }
+            }
         }
     }
 }

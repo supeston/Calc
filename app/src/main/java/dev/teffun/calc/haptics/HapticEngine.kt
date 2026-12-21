@@ -33,7 +33,9 @@ class HapticEngine(private val context: Context) {
         }
     }
 
-    private val supportsTick: Boolean by lazy { checkPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK) }
+    private val supportsTick: Boolean by lazy {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && checkPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK)
+    }
 
     fun trigger(view: View?, settings: CalcSettings, role: HapticRole) {
         if (!shouldTrigger(settings.hapticScope, role)) return

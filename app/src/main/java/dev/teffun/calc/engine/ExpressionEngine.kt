@@ -46,10 +46,19 @@ sealed interface EvalOutcome {
     data class Value(
         val value: BigDecimal,
         val formatted: String,
-        val isRounded: Boolean
+        val isRounded: Boolean,
+        val lastStep: CalculationStep? = null
     ) : EvalOutcome
     data class Error(val reason: EvalErrorReason) : EvalOutcome
 }
+
+data class CalculationStep(
+    val left: BigDecimal,
+    val operator: Char,
+    val right: BigDecimal?,
+    val result: BigDecimal,
+    val relativePercent: Boolean = false
+)
 
 data class RepeatOperation(
     val operator: Char,
@@ -157,35 +166,7 @@ object ExpressionEngine {
         rounding: RoundingOption,
         autoCloseParens: Boolean = true
     ): EvalOutcome {
-        val cleaned = expression.trim()
-        if (cleaned.isEmpty()) return EvalOutcome.Empty
-
-        val normalized = prepareExpression(cleaned, autoCloseParens) ?: return EvalOutcome.Empty
-        if (normalized.isEmpty()) return EvalOutcome.Empty
-
-        val lexed = tokenize(normalized) ?: return EvalOutcome.Error(EvalErrorReason.INVALID_EXPRESSION)
-        if (lexed.isEmpty()) return EvalOutcome.Empty
-
-        // Skip preview when expression is only a standalone number (no operator/paren/percent)
-        val hasCalculation = lexed.any {
-            it is LexToken.Op || it is LexToken.LParen || it is LexToken.RParen || it is LexToken.Percent
-        }
-        if (!hasCalculation) return EvalOutcome.Empty
-
-        return try {
-            val parser = Parser(lexed)
-            val value = parser.parseExpression()
-            if (!parser.isAtEnd()) return EvalOutcome.Error(EvalErrorReason.INVALID_EXPRESSION)
-            displayValue(value, separator, grouping, rounding)
-        } catch (e: ArithmeticException) {
-            if (e.message?.contains("zero", ignoreCase = true) == true) {
-                EvalOutcome.Error(EvalErrorReason.DIVIDE_BY_ZERO)
-            } else {
-                EvalOutcome.Error(EvalErrorReason.TOO_LARGE)
-            }
-        } catch (_: NumberFormatException) {
-            EvalOutcome.Error(EvalErrorReason.TOO_LARGE)
-        }
+        return calculate(expression, separator, grouping, rounding, autoCloseParens, preview = true).first
     }
 
     fun evaluateForCommit(
@@ -193,20 +174,35 @@ object ExpressionEngine {
         separator: DecimalSeparator,
         grouping: Boolean,
         rounding: RoundingOption
+    ): Pair<EvalOutcome, RepeatOperation?> = calculate(expression, separator, grouping, rounding)
+
+    fun steps(expression: String): List<CalculationStep> {
+        val steps = mutableListOf<CalculationStep>()
+        val (outcome, _) = calculate(expression, DecimalSeparator.DOT, false, RoundingOption.MAX, trace = steps)
+        return if (outcome is EvalOutcome.Value) steps else emptyList()
+    }
+
+    private fun calculate(
+        expression: String,
+        separator: DecimalSeparator,
+        grouping: Boolean,
+        rounding: RoundingOption,
+        autoCloseParens: Boolean = true,
+        preview: Boolean = false,
+        trace: MutableList<CalculationStep>? = null
     ): Pair<EvalOutcome, RepeatOperation?> {
-        val cleaned = expression.trim()
-        if (cleaned.isEmpty()) return EvalOutcome.Empty to null
-        val normalized = prepareExpression(cleaned, autoCloseParens = true) ?: return EvalOutcome.Empty to null
-        val lexed = tokenize(normalized) ?: return EvalOutcome.Error(EvalErrorReason.INVALID_EXPRESSION) to null
-        if (lexed.isEmpty()) return EvalOutcome.Empty to null
-
-        val repeatOp = extractRepeatOperation(lexed)
-
+        val invalid = EvalOutcome.Error(EvalErrorReason.INVALID_EXPRESSION) to null
+        if (expression.length > 16384) return invalid
+        val normalized = prepareExpression(expression.trim(), autoCloseParens) ?: return EvalOutcome.Empty to null
+        val lexed = tokenize(normalized) ?: return invalid
+        if (lexed.isEmpty() || preview && lexed.singleOrNull() is LexToken.Num) return EvalOutcome.Empty to null
+        if (lexed.size > 512) return invalid
         return try {
-            val parser = Parser(lexed)
+            val parser = Parser(lexed, trace)
             val value = parser.parseExpression()
-            if (!parser.isAtEnd()) return EvalOutcome.Error(EvalErrorReason.INVALID_EXPRESSION) to null
-            displayValue(value, separator, grouping, rounding) to repeatOp
+            if (!parser.isAtEnd()) return invalid
+            val result = displayValue(value, separator, grouping, rounding)
+            result.copy(lastStep = parser.lastStep) to parser.repeat
         } catch (e: ArithmeticException) {
             val reason = if (e.message?.contains("zero", ignoreCase = true) == true) {
                 EvalErrorReason.DIVIDE_BY_ZERO
@@ -214,8 +210,8 @@ object ExpressionEngine {
                 EvalErrorReason.TOO_LARGE
             }
             EvalOutcome.Error(reason) to null
-        } catch (_: NumberFormatException) {
-            EvalOutcome.Error(EvalErrorReason.TOO_LARGE) to null
+        } catch (_: IllegalArgumentException) {
+            invalid
         }
     }
 
@@ -239,7 +235,9 @@ object ExpressionEngine {
                 }
                 else -> return EvalOutcome.Error(EvalErrorReason.INVALID_OPERATION)
             }
-            displayValue(next, separator, grouping, rounding)
+            displayValue(next, separator, grouping, rounding).copy(
+                lastStep = CalculationStep(current, repeat.operator, repeat.operand, next)
+            )
         } catch (_: ArithmeticException) {
             EvalOutcome.Error(EvalErrorReason.TOO_LARGE)
         }
@@ -301,7 +299,7 @@ object ExpressionEngine {
         val absVal = value.abs()
 
         val maxAbs = BigDecimal("1E100")
-        if (absVal > maxAbs) throw ArithmeticException("Overflow")
+        if (absVal > maxAbs || value.scale() > 10000) throw ArithmeticException("Overflow")
 
         val useSci = absVal >= SCIENTIFIC_HIGH || (absVal > ZERO && absVal < SCIENTIFIC_LOW)
         if (useSci) {
@@ -372,7 +370,7 @@ object ExpressionEngine {
         return value.setScale(targetScale, RoundingMode.HALF_UP)
     }
 
-    private fun formatScientific(value: BigDecimal, separator: DecimalSeparator): String {
+    internal fun formatScientific(value: BigDecimal, separator: DecimalSeparator): String {
         val sciStr = value.toString()
         val eIdx = sciStr.indexOfAny(charArrayOf('E', 'e'))
         if (eIdx < 0) return sciStr.replace('-', OP_SUB).replace('.', separator.char)
@@ -434,7 +432,7 @@ object ExpressionEngine {
         }
     }
 
-    private fun prepareExpression(raw: String, autoCloseParens: Boolean): String? {
+    internal fun prepareExpression(raw: String, autoCloseParens: Boolean): String? {
         val sb = StringBuilder(raw.replace(',', '.'))
         while (sb.isNotEmpty()) {
             val last = sb.last()
@@ -519,18 +517,35 @@ object ExpressionEngine {
         return result
     }
 
-    private fun extractRepeatOperation(tokens: List<LexToken>): RepeatOperation? {
-        if (tokens.size < 3) return null
-        val last = tokens.last()
-        val prev = tokens[tokens.size - 2]
-        if (last is LexToken.Num && prev is LexToken.Op) {
-            return RepeatOperation(prev.ch, last.value)
-        }
-        return null
-    }
-
-    private class Parser(private val tokens: List<LexToken>) {
+    private class Parser(
+        private val tokens: List<LexToken>,
+        private val trace: MutableList<CalculationStep>?
+    ) {
         private var pos = 0
+        var lastStep: CalculationStep? = null
+            private set
+        var repeat: RepeatOperation? = null
+            private set
+
+        private fun record(step: CalculationStep) {
+            lastStep = step
+            trace?.add(step)
+        }
+
+        // Remember the last binary operator with a terminal numeric operand, after unary signs.
+        private fun rememberOperand(op: Char, value: BigDecimal, start: Int) {
+            if (!isAtEnd()) return
+            var numbers = 0
+            for (i in start until pos) {
+                when (val token = tokens[i]) {
+                    is LexToken.Num -> numbers++
+                    is LexToken.Op -> if (token.ch !in "+−") return
+                    LexToken.Percent -> return
+                    else -> Unit
+                }
+            }
+            if (numbers == 1) repeat = RepeatOperation(op, value)
+        }
 
         fun isAtEnd(): Boolean = pos >= tokens.size
 
@@ -540,17 +555,22 @@ object ExpressionEngine {
                 val next = tokens[pos]
                 if (next is LexToken.Op && (next.ch == OP_ADD || next.ch == OP_SUB)) {
                     pos++
+                    val start = pos
                     val (right, isTrailingPercent) = parseTermWithPercentFlag()
                     val adjustedRight = if (isTrailingPercent) {
                         left.multiply(right, INTERNAL_MC)
                     } else {
                         right
                     }
+                    if (isTrailingPercent) record(CalculationStep(left, OP_MUL, right, adjustedRight))
+                    rememberOperand(next.ch, right, start)
+                    val before = left
                     left = if (next.ch == OP_ADD) {
                         left.add(adjustedRight, INTERNAL_MC)
                     } else {
                         left.subtract(adjustedRight, INTERNAL_MC)
                     }
+                    record(CalculationStep(before, next.ch, adjustedRight, left, isTrailingPercent))
                 } else {
                     break
                 }
@@ -569,7 +589,10 @@ object ExpressionEngine {
                 if (next is LexToken.Op && (next.ch == OP_MUL || next.ch == OP_DIV)) {
                     isPurePercent = false
                     pos++
+                    val start = pos
                     val right = parseUnary()
+                    rememberOperand(next.ch, right, start)
+                    val before = left
                     left = if (next.ch == OP_MUL) {
                         left.multiply(right, INTERNAL_MC)
                     } else {
@@ -578,6 +601,7 @@ object ExpressionEngine {
                         }
                         left.divide(right, INTERNAL_MC)
                     }
+                    record(CalculationStep(before, next.ch, right, left))
                 } else {
                     break
                 }
@@ -593,6 +617,9 @@ object ExpressionEngine {
                 pos++
                 val inner = parseUnaryWithPercentFlag()
                 val signed = if (token.ch == OP_SUB) inner.first.negate() else inner.first
+                if (token.ch == OP_SUB && tokens.getOrNull(pos - 1) !is LexToken.Num) {
+                    record(CalculationStep(ZERO, OP_SUB, inner.first, signed))
+                }
                 return signed to inner.second
             }
             return parsePostfix()
@@ -603,7 +630,9 @@ object ExpressionEngine {
             var hasPercent = false
             while (pos < tokens.size && tokens[pos] is LexToken.Percent) {
                 pos++
+                val before = value
                 value = value.divide(HUNDRED, INTERNAL_MC)
+                record(CalculationStep(before, '%', null, value))
                 hasPercent = true
             }
             return value to hasPercent

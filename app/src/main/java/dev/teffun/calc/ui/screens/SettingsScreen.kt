@@ -94,6 +94,9 @@ fun SettingsScreen(
     onSwipeToDeleteChange: (Boolean) -> Unit,
     onSaveHistoryChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onLiveAnswersChange: (Boolean) -> Unit = {},
+    onShowStepsChange: (Boolean) -> Unit = {},
+    onNumberScrubbingChange: (Boolean) -> Unit = {},
     listState: LazyListState = rememberLazyListState()
 ) {
     val view = LocalView.current
@@ -333,6 +336,29 @@ fun SettingsScreen(
                                 onGroupingChange(it)
                             }
                         )
+                    }
+                }
+            }
+
+            item(key = "sec_tools") {
+                Column {
+                    SectionLabel(stringResource(R.string.section_tools))
+                    Column(verticalArrangement = Arrangement.spacedBy(GroupGap)) {
+                        SegmentedToggleRow(0, 3, stringResource(R.string.live_answers),
+                            stringResource(R.string.live_answers_description), settings.liveAnswers) {
+                            haptics.trigger(view, settings, HapticRole.CONTROL)
+                            onLiveAnswersChange(it)
+                        }
+                        SegmentedToggleRow(1, 3, stringResource(R.string.steps),
+                            stringResource(R.string.steps_description), settings.showSteps) {
+                            haptics.trigger(view, settings, HapticRole.CONTROL)
+                            onShowStepsChange(it)
+                        }
+                        SegmentedToggleRow(2, 3, stringResource(R.string.scrubbing),
+                            stringResource(R.string.scrubbing_description), settings.numberScrubbing) {
+                            haptics.trigger(view, settings, HapticRole.CONTROL)
+                            onNumberScrubbingChange(it)
+                        }
                     }
                 }
             }

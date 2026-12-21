@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.Calc" parent="BaseTheme.Calc">
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

@@ -52,7 +52,8 @@ fun HistorySheet(
     onDismiss: () -> Unit,
     onSelectEntry: (HistoryEntry, Boolean) -> Unit,
     onDeleteEntry: (Long) -> Unit,
-    onClearAll: () -> Unit
+    onClearAll: () -> Unit,
+    onSteps: ((HistoryEntry) -> Unit)? = null
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -79,7 +80,8 @@ fun HistorySheet(
             history = history,
             onSelectEntry = onSelectEntry,
             onDeleteEntry = onDeleteEntry,
-            onClearAll = onClearAll
+            onClearAll = onClearAll,
+            onSteps = onSteps
         )
     }
 }
@@ -90,7 +92,8 @@ fun HistorySheetContent(
     onSelectEntry: (HistoryEntry, Boolean) -> Unit,
     onDeleteEntry: (Long) -> Unit,
     onClearAll: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSteps: ((HistoryEntry) -> Unit)? = null
 ) {
     Column(
         modifier = modifier
@@ -182,7 +185,9 @@ fun HistorySheetContent(
                                 color = CalcPalette.TextMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable { onSelectEntry(entry, false) },
+                                modifier = Modifier.clickable {
+                                    if (onSteps == null) onSelectEntry(entry, false) else onSteps(entry)
+                                }.padding(vertical = 4.dp),
                                 style = TextStyle(
                                     fontFamily = FontFamily.Default,
                                     fontSize = 14.sp,
