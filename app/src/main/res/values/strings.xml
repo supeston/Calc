@@ -22,6 +22,7 @@
     <string name="paste">Вставить</string>
     <string name="paste_invalid">Нет подходящего выражения</string>
     <string name="cycle_answer">Изменить вид ответа</string>
+    <string name="answer_remainder">остаток %1$s</string>
     <string name="copy_delta">Скопировать сумму изменения</string>
     <string name="edit_expression">Вернуть в строку ввода</string>
     <string name="steps_empty">Число уже записано</string>

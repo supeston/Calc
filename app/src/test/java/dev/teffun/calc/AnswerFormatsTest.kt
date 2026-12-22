@@ -1,6 +1,7 @@
 package dev.teffun.calc
 
 import dev.teffun.calc.data.CalcSettings
+import dev.teffun.calc.engine.AnswerForm
 import dev.teffun.calc.engine.AnswerFormats
 import dev.teffun.calc.engine.ClipboardText
 import dev.teffun.calc.engine.DecimalSeparator
@@ -18,7 +19,7 @@ import java.math.BigDecimal
 class AnswerFormatsTest {
     private fun formats(raw: String, separator: DecimalSeparator = DecimalSeparator.DOT) =
         AnswerFormats.forValue(ExpressionEngine.evaluateForCommit(raw, separator, false,
-            RoundingOption.SMART).first as EvalOutcome.Value, separator, false)
+            RoundingOption.SMART).first as EvalOutcome.Value, separator, false) { "остаток $it" }
 
     @Test fun signedBinaryRepeatRetainsPrecedenceAndUnarySigns() {
         for ((raw, expected) in mapOf("2×−3" to "18", "12÷−2" to "3", "2×(−3)" to "18", "5+−3" to "−1",
@@ -31,22 +32,41 @@ class AnswerFormatsTest {
         }
     }
 
-    @Test fun improperMixedPeriodicAndRemainder() {
-        assertEquals(listOf("0.33", "0.(3)", "1/3", "0.3333333333"),
+    @Test fun fractionsAndRemainderWithoutPeriodicNotation() {
+        assertEquals(listOf("0.33", "1/3", "0.3333333333"),
             formats("1÷3")!!.forms.map { it.text })
+        assertEquals(listOf("3.33", "3 1/3", "10/3", "3 остаток 1", "3.3333333333"),
+            formats("10÷3")!!.forms.map { it.text })
         assertEquals(listOf("0.375", "3/8"), formats("3÷8")!!.forms.map { it.text })
         assertEquals("3/8", formats("3÷8")!!.hint)
-        assertEquals(listOf("3.4", "3 2/5", "17/5", "3 ост. 2"),
+        assertEquals(listOf("3.4", "3 2/5", "17/5", "3 остаток 2"),
             formats("17÷5")!!.forms.map { it.text })
-        assertEquals("3 ост. 2", formats("17÷5")!!.hint)
-        assertEquals("3 ост. 4", formats("34÷10")!!.hint)
-        assertTrue(formats("20007÷10003")!!.forms.any { it.text == "2 ост. 1" })
-        assertEquals("−3 1/3", formats("−10÷3")!!.forms[2].text)
-        assertEquals("−0,08(3)", formats("−1÷12", DecimalSeparator.COMMA)!!.forms[1].text)
-        assertEquals("0.0(6)", formats("1÷15")!!.forms[1].text)
-        assertEquals("0.(142857)", formats("1÷7")!!.forms[1].text)
+        assertEquals("3 остаток 2", formats("17÷5")!!.hint)
+        assertEquals("3 остаток 4", formats("34÷10")!!.hint)
+        assertTrue(formats("20007÷10003")!!.forms.any { it.text == "2 остаток 1" })
+        assertEquals("−3 1/3", formats("−10÷3")!!.forms[1].text)
+        assertEquals("−1/12", formats("−1÷12", DecimalSeparator.COMMA)!!.forms[1].text)
+        assertEquals("1/15", formats("1÷15")!!.forms[1].text)
+        assertEquals("1/7", formats("1÷7")!!.forms[1].text)
         assertNull(formats("20÷5"))
         assertNull(formats("1÷10000"))
+    }
+
+    @Test fun groupedMixedNumbersKeepCleanClipboardTextAndLinearFractions() {
+        for ((raw, whole, numerator, denominator) in listOf(
+            listOf("12480.347", "12 480", "347", "1000"),
+            listOf("−1234567890123.2462", "−1 234 567 890 123", "1231", "5000")
+        )) {
+            val outcome = ExpressionEngine.evaluateForCommit(raw, DecimalSeparator.DOT, true,
+                RoundingOption.SMART).first as EvalOutcome.Value
+            val forms = AnswerFormats.forValue(outcome, DecimalSeparator.DOT, true) { "остаток $it" }!!.forms
+            assertEquals(AnswerForm.Mixed(whole, numerator, denominator), forms[1])
+            assertEquals("${raw.substringBefore('.').replace('−', '-')} $numerator/$denominator",
+                ClipboardText.plain(forms[1].text))
+            assertTrue(forms[2] is AnswerForm.Linear)
+        }
+        assertTrue(formats("1÷3")!!.forms[1] is AnswerForm.Linear)
+        assertTrue(formats("10÷3")!!.forms[2] is AnswerForm.Linear)
     }
 
     @Test fun fractionsRequireExactPrecisionAndBoundedDenominators() {
@@ -56,6 +76,7 @@ class AnswerFormatsTest {
         assertNull(AnswerFormats.fraction(BigDecimal("0.00009999000099990000999900009999")))
         for (denominator in 2..500) {
             val answer = formats("1÷$denominator")!!
+            assertFalse(answer.forms.any { '(' in it.text || ')' in it.text })
             assertTrue("1/$denominator", answer.forms.any { it.text == "1/$denominator" })
             assertFalse(answer.forms.any { it.text.length > 26 })
         }

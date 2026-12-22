@@ -91,7 +91,6 @@ class EditingTest {
         val vm = vm("1/3")
         vm.onEquals()
         vm.onCycleAnswer()
-        vm.onCycleAnswer()
         assertEquals("1/3", vm.state.value.answer?.text)
         vm.onOperator('×')
         vm.onDigit('5')
@@ -174,6 +173,74 @@ class EditingTest {
         val negative = vm("−2×3")
         negative.onScrub(negative.state.value, 1, 4, true)
         assertEquals("2×3", negative.state.value.rawExpression)
+    }
+
+    @Test fun percentScrubClampsAtZeroWithoutChangingOperatorOrUndo() {
+        for (op in "+−×÷") {
+            val vm = vm("130${op}10%")
+            val start = vm.state.value
+            assertTrue(vm.onScrub(start, 4, -28, true))
+            assertEquals("130${op}0%", vm.state.value.rawExpression)
+            assertFalse(vm.onScrub(start, 4, -65, false))
+            assertTrue(vm.onScrub(start, 4, -9, false))
+            assertEquals("130${op}1%", vm.state.value.rawExpression)
+            assertTrue(vm.onUndo())
+            assertEquals(start.tokens, vm.state.value.tokens)
+        }
+        val vm = vm("100-0.1%+2")
+        assertTrue(vm.onScrub(vm.state.value, 6, -10, true))
+        assertEquals("100−0.0%+2", vm.state.value.rawExpression)
+    }
+
+    @Test fun allKeysLeaveMixedAndRemainderUsingTheDecimalOperand() {
+        val vm = vm("10/3")
+        for (index in listOf(1, 3)) for (key in "0123456789.()+−×÷%=⌫C") {
+            vm.onEditExpression("10÷3")
+            vm.onEquals()
+            val decimal = vm.state.value
+            repeat(index) { vm.onCycleAnswer() }
+            val selected = vm.state.value
+            assertEquals(if (index == 1) "3 1/3" else "3 остаток 1", selected.answer?.text)
+            assertFalse(vm.onMoveCursor(0))
+            assertFalse(vm.onScrub(selected, 0, 3, true))
+            when (key) {
+                in '0'..'9' -> vm.onDigit(key)
+                '.' -> vm.onDecimal()
+                '(', ')' -> vm.onParen(key)
+                '%' -> vm.onPercent()
+                '=' -> vm.onEquals()
+                '⌫' -> vm.onBackspace()
+                'C' -> vm.onClear()
+                else -> vm.onOperator(key)
+            }
+            val edited = vm.state.value
+            assertEquals("key $key", 0, edited.answerIndex)
+            when (key) {
+                in "+−×÷%" -> {
+                    assertEquals(decimal.rawExpression + key, edited.rawExpression)
+                    assertEquals(decimal.resultPrefix, edited.resultPrefix)
+                    assertEquals("3.33", edited.resultLabel)
+                    if (key == '×') {
+                        vm.onDigit('3')
+                        vm.onEquals()
+                        assertEquals("10", vm.state.value.formattedExpression)
+                    }
+                }
+                '=' -> {
+                    assertTrue(edited.justEvaluated)
+                    assertEquals("1.11", edited.formattedExpression)
+                }
+                ')' -> {
+                    assertTrue(edited.justEvaluated)
+                    assertEquals(decimal.rawExpression, edited.rawExpression)
+                    assertEquals("3.33", edited.answer?.text)
+                }
+                '⌫' -> assertEquals("3.3", edited.rawExpression)
+                'C' -> assertTrue(edited.isEmpty)
+                '.' -> assertEquals("0.", edited.rawExpression)
+                else -> assertEquals(key.toString(), edited.rawExpression)
+            }
+        }
     }
 
     @Test fun interactionUsesTheTickPrimitiveAtControlStrength() {

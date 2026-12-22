@@ -5,11 +5,13 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.teffun.calc.BuildConfig
+import dev.teffun.calc.R
 import dev.teffun.calc.data.CalcSettings
 import dev.teffun.calc.data.HapticChannel
 import dev.teffun.calc.data.HapticScope
 import dev.teffun.calc.data.HistoryEntry
 import dev.teffun.calc.data.SettingsStore
+import dev.teffun.calc.engine.AnswerForm
 import dev.teffun.calc.engine.AnswerFormats
 import dev.teffun.calc.engine.CalculationStep
 import dev.teffun.calc.engine.ClipboardText
@@ -234,7 +236,12 @@ class CalcViewModel internal constructor(
     private fun insert(ch: Char) {
         val current = _state.value
         val number = ch.isDigit() || ch == '.'
-        if (current.justEvaluated && ch == ')') return
+        if (current.justEvaluated && ch == ')') {
+            if (current.answer is AnswerForm.Mixed || current.answer is AnswerForm.Remainder) {
+                _state.update { it.copy(answerIndex = 0, editTick = it.editTick + 1) }
+            }
+            return
+        }
         val base = current.editable(fresh = number || ch == '(',
             touchPrefix = current.cursor < current.prefixSlots ||
                 number && current.cursor == current.prefixSlots)
@@ -333,8 +340,12 @@ class CalcViewModel internal constructor(
         while (numeric(b)) b++
         if (a > 0 && raw[a - 1] == '−' && (a == 1 || raw[a - 2] in "(+−×÷")) a--
         val original = raw.substring(a, b).replace('−', '-').toBigDecimalOrNull() ?: return false
-        val next = original + original.ulp() * ticks.toBigDecimal()
-        val text = if (ticks == 0) raw.substring(a, b) else next.toPlainString().replace('-', '−')
+        val candidate = original + original.ulp() * ticks.toBigDecimal()
+        val text = when {
+            raw.getOrNull(b) == '%' && candidate.signum() < 0 -> BigDecimal.ZERO.setScale(original.scale()).toPlainString()
+            ticks == 0 -> raw.substring(a, b)
+            else -> candidate.toPlainString().replace('-', '−')
+        }
         val tokens = base.tokens.take(a) + text.mapIndexed { i, ch ->
             if (a + i < b) base.tokens[a + i].copy(ch = ch) else RawGlyph(nextId(), ch)
         } + base.tokens.drop(b)
@@ -848,7 +859,9 @@ class CalcViewModel internal constructor(
             EvalOutcome.Value(prefix.value, formatted.first, formatted.second, prefix.lastStep)
         } else outcome as? EvalOutcome.Value
         val live = if (s.liveAnswers && answer != null) {
-            AnswerFormats.forValue(answer, s.decimalSeparator, s.thousandsGrouping)
+            AnswerFormats.forValue(answer, s.decimalSeparator, s.thousandsGrouping) {
+                getApplication<Application>().getString(R.string.answer_remainder, it)
+            }
         } else null
         val slots = formatted?.first?.count { !it.isWhitespace() } ?: 0
         val length = state.tokens.size - (prefix?.length ?: 0) + slots

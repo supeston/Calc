@@ -5,7 +5,12 @@ import java.math.BigInteger
 import java.math.MathContext
 import java.math.RoundingMode
 
-data class AnswerForm(val text: String, val approximate: Boolean = false)
+sealed class AnswerForm(val text: String, val approximate: Boolean = false) {
+    data class Linear(val label: String, val rounded: Boolean = false) : AnswerForm(label, rounded)
+    data class Mixed(val whole: String, val numerator: String, val denominator: String) :
+        AnswerForm("${whole.replace(ExpressionEngine.GROUP_SEPARATOR.toString(), "")} $numerator/$denominator")
+    data class Remainder(val quotient: String, val detail: String) : AnswerForm("$quotient $detail")
+}
 
 data class LiveAnswer(
     val forms: List<AnswerForm>,
@@ -20,7 +25,8 @@ object AnswerFormats {
     fun forValue(
         outcome: EvalOutcome.Value,
         separator: DecimalSeparator,
-        grouping: Boolean
+        grouping: Boolean,
+        remainderLabel: (String) -> String
     ): LiveAnswer? {
         val value = outcome.value
         val step = outcome.lastStep
@@ -30,33 +36,34 @@ object AnswerFormats {
             val (label, rounded) = ExpressionEngine.formatNumber(change, separator, grouping, RoundingOption.MAX)
             (if (rounded) "≈ " else "") + (if (change.signum() > 0) "+" else "") + label
         }
-        val forms = mutableListOf(AnswerForm(outcome.formatted, outcome.isRounded))
+        val forms = mutableListOf<AnswerForm>(AnswerForm.Linear(outcome.formatted, outcome.isRounded))
         val remainder = step?.takeIf {
             it.operator == '÷' && it.left.signum() > 0 && it.right!!.signum() > 0 &&
                 it.left.stripTrailingZeros().scale() <= 0 && it.right.stripTrailingZeros().scale() <= 0 &&
                 it.left >= it.right && it.left.precision() <= 34
         }?.let {
             val (q, r) = it.left.toBigInteger().divideAndRemainder(it.right!!.toBigInteger())
-            if (r.signum() == 0) null else "$q ост. $r"
+            if (r.signum() == 0) null else AnswerForm.Remainder(q.toString(), remainderLabel(r.toString()))
         }
-        var hint = if (outcome.isRounded) "≈" else remainder
+        var hint = if (outcome.isRounded) "≈" else remainder?.text
         val fraction = fraction(value.abs())
         if (fraction != null) {
             val (n, d) = fraction
             val (whole, rem) = n.divideAndRemainder(d)
             val sign = if (value.signum() < 0) "−" else ""
             val ratio = "$sign$n/$d"
-            val periodic = periodic(whole, rem.toInt(), d.toInt(), separator.char)
-            if (periodic != null) forms.add(AnswerForm(sign + periodic))
-            if (whole.signum() != 0) forms.add(AnswerForm("$sign$whole $rem/$d"))
-            forms.add(AnswerForm(ratio))
+            if (whole.signum() != 0) {
+                val label = ExpressionEngine.formatNumber(whole.toBigDecimal(), separator, grouping, RoundingOption.MAX).first
+                forms.add(AnswerForm.Mixed(sign + label, rem.toString(), d.toString()))
+            }
+            forms.add(AnswerForm.Linear(ratio))
             if (hint == null) hint = ratio
         }
-        if (remainder != null) forms.add(AnswerForm(remainder))
+        if (remainder != null) forms.add(remainder)
         if (outcome.isRounded && '×' in outcome.formatted) {
             val expanded = value.round(MathContext(14, RoundingMode.HALF_UP)).stripTrailingZeros()
             val text = ExpressionEngine.formatScientific(expanded, separator)
-            if (text != outcome.formatted) forms.add(AnswerForm(text, expanded.compareTo(value) != 0))
+            if (text != outcome.formatted) forms.add(AnswerForm.Linear(text, expanded.compareTo(value) != 0))
         } else if (outcome.isRounded) {
             val expanded = value.setScale(10, RoundingMode.HALF_UP).stripTrailingZeros()
             val extra = if (expanded.signum() != 0 && expanded.subtract(value).abs() <
@@ -64,7 +71,7 @@ object AnswerFormats {
             ) expanded else value.setScale(18, RoundingMode.HALF_UP).stripTrailingZeros()
             val text = extra.toPlainString().replace('-', '−').replace('.', separator.char)
             if (text != outcome.formatted.replace(" ", "")) {
-                forms.add(AnswerForm(text, extra.compareTo(value) != 0))
+                forms.add(AnswerForm.Linear(text, extra.compareTo(value) != 0))
             }
         }
         if (forms.size == 1 && delta == null) return null
@@ -96,21 +103,6 @@ object AnswerFormats {
             q = nextQ
             a = b
             b = rest
-        }
-        return null
-    }
-
-    private fun periodic(whole: BigInteger, rem: Int, denominator: Int, separator: Char): String? {
-        val seen = mutableMapOf<Int, Int>()
-        val tail = StringBuilder()
-        var r = rem
-        while (r != 0 && tail.length <= 18) {
-            val start = seen.put(r, tail.length)
-            if (start != null) {
-                return "$whole$separator${tail.substring(0, start)}(${tail.substring(start)})"
-            }
-            tail.append(r * 10 / denominator)
-            r = r * 10 % denominator
         }
         return null
     }

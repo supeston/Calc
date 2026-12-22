@@ -5,6 +5,7 @@ import android.graphics.Rect
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import dev.teffun.calc.engine.AnswerForm
 import dev.teffun.calc.engine.ExpressionEngine
 import dev.teffun.calc.ui.theme.CalcPalette
 import kotlin.math.exp
@@ -21,7 +22,9 @@ internal data class DisplayContent(
     val restoreTick: Int = 0,
     val clearTick: Int = 0,
     val badge: Float = 0f,
-    val answerIndex: Int = 0
+    val answerIndex: Int = 0,
+    val result: AnswerForm? = null,
+    val decimal: String? = null
 )
 
 private const val SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
@@ -118,7 +121,9 @@ internal data class Line(
     val editable: Boolean = false,
     val inset: Float = 3f,
     val outgoing: Line? = null,
-    val badge: Float = 0f
+    val badge: Float = 0f,
+    val mixed: AnswerForm.Mixed? = null,
+    val sharpness: Float = 1f
 )
 
 internal data class Scene(
@@ -130,7 +135,9 @@ internal data class Scene(
     val restoreTick: Int,
     val clearTick: Int,
     val pen: Float = 1f,
-    val answerIndex: Int = 0
+    val answerIndex: Int = 0,
+    val decimal: Line? = null,
+    val resultEdit: Int? = null
 )
 
 private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
@@ -143,18 +150,24 @@ private fun settle(t: Float): Float {
 
 internal fun DisplayFont.scene(content: DisplayContent, previous: Scene? = null): Scene {
     val result = content.committed
+    val mixed = content.result as? AnswerForm.Mixed
+    val remainder = content.result as? AnswerForm.Remainder
+    val label = mixed?.whole ?: remainder?.quotient ?: content.expression
     val primaryColor = when {
         !result -> CalcPalette.TextPrimary
-        previous != null && previous.main.run.text == content.expression &&
+        previous != null && previous.main.run.text == label &&
             previous.restoreTick == content.restoreTick -> previous.main.color
         else -> Color.White
     }
+    val main = Line(line(label), 75f, 62f, primaryColor,
+        caret = if (result) 0f else 1f, approx = if (result && content.rounded) 1f else 0f,
+        editable = !result, inset = 10f, badge = if (result) content.badge else 0f, mixed = mixed)
     return Scene(
         upper = Line(line(content.history), 14f, 18f, CalcPalette.TextSecondary),
-        main = Line(line(content.expression), 75f, 62f, primaryColor,
-            caret = if (result) 0f else 1f, approx = if (result && content.rounded) 1f else 0f,
-            editable = !result, inset = 10f, badge = if (result) content.badge else 0f),
-        lower = Line(line(content.preview), 143f, if (content.error) 19f else 30f,
+        main = main,
+        lower = if (remainder != null) Line(line(remainder.detail), 140f, 24f,
+            CalcPalette.TextSecondary, inset = main.inset)
+        else Line(line(content.preview), 143f, if (content.error) 19f else 30f,
             if (content.error) CalcPalette.ErrorSoft else CalcPalette.TextSecondary,
             approx = if (!result && content.rounded) 1f else 0f,
             badge = if (!result) content.badge else 0f),
@@ -162,7 +175,9 @@ internal fun DisplayFont.scene(content: DisplayContent, previous: Scene? = null)
         firstTokenId = content.firstTokenId,
         restoreTick = content.restoreTick,
         clearTick = content.clearTick,
-        answerIndex = content.answerIndex
+        answerIndex = content.answerIndex,
+        decimal = content.decimal?.let { main.copy(run = line(it), mixed = null) },
+        resultEdit = content.edit.takeIf { content.decimal != null }
     )
 }
 
@@ -256,7 +271,8 @@ private class LineMotion(
     private val to: Line,
     numeric: Boolean = false,
     history: Boolean = false,
-    replace: Boolean = false
+    replace: Boolean = false,
+    val focusUnit: Boolean = false
 ) {
     private val a = from.run
     private val b = to.run
@@ -265,7 +281,7 @@ private class LineMotion(
         (history && (suffix.isEmpty() || suffix != b.text.substringAfter(' ', ""))) ||
         (numeric && ("×10" in a.text) != ("×10" in b.text))
     private val slots = buildList {
-        if (!fade && a != b) {
+        if (!focusUnit && !fade && a != b) {
             if (numeric) {
                 val tail = suffix.count { !it.isWhitespace() }
                 number(a.cells.dropLast(tail), b.cells.dropLast(tail))
@@ -288,6 +304,10 @@ private class LineMotion(
 
     fun at(t: Float, focus: GlyphFocus? = null): Line {
         if (t >= 1f || from == to) return to
+        if (focusUnit) {
+            val out = from.sharpness * (1f - t)
+            return to.copy(sharpness = t, outgoing = from.copy(sharpness = out, outgoing = null))
+        }
         if (b.cells.isEmpty() && !from.editable && !to.editable) {
             return from.copy(opacity = from.opacity * (1f - t), caret = 0f)
         }
@@ -328,6 +348,7 @@ internal class DisplayMotion(
     private val switching = start.answerIndex != end.answerIndex
     private val main = if (promote) LineMotion(start.lower, end.main, numeric = true)
         else LineMotion(start.main, end.main, numeric = repeat && !switching,
+            focusUnit = start.main.sharpness != 1f || switching && (start.decimal != null || end.decimal != null),
             replace = reset || (!repeat && end.committed && start.main.run.text != end.main.run.text))
     private val history = LineMotion(start.upper, end.upper, numeric = repeat,
         history = true, replace = reset)
@@ -337,6 +358,7 @@ internal class DisplayMotion(
     private val clearedPreview = if (promote) end.lower.copy(run = font.line("")) else end.lower
     val duration = when {
         promote -> 240
+        main.focusUnit -> 210
         main.replaces || history.replaces -> if (rapid) 104 else 180
         repeat && rapid -> 96
         end.main.run.cells.isEmpty() -> 180
@@ -359,7 +381,7 @@ internal class DisplayMotion(
         }
         // Width follows the spring. Focus windows are measured in elapsed time.
         val focus = if (main.replaces || history.replaces) GlyphFocus(ms / duration) else null
-        val primary = main.at(t, focus)
+        val primary = main.at(if (main.focusUnit) FastOutSlowInEasing.transform(ms / duration) else t, focus)
         val lower = preview.at(t, if (switching) GlyphFocus(ms / duration) else null)
         val room = ((lower.y - primary.y - 45f) / 20f).coerceIn(0f, 1f)
         return end.copy(upper = history.at(t, focus), main = primary,

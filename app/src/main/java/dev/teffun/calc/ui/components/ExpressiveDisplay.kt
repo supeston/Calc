@@ -1,5 +1,6 @@
 package dev.teffun.calc.ui.components
 
+import android.graphics.Rect
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -66,6 +67,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.scale
@@ -89,6 +91,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.teffun.calc.R
+import dev.teffun.calc.engine.AnswerForm
 import dev.teffun.calc.engine.EvalErrorReason
 import dev.teffun.calc.engine.EvalOutcome
 import dev.teffun.calc.ui.CalcUiState
@@ -145,7 +148,11 @@ fun ExpressiveDisplay(
             .border(width = 1.dp, brush = borderBrush, shape = displayShape)
             .onGloballyPositioned { displayOrigin = it.positionInRoot() }
             .pointerInput(swipeToDelete) {
-                displayGestures(input, { latestState }, { latestActions }, { delete() }, swipeToDelete)
+                try {
+                    displayGestures(input, { latestState }, { latestActions }, { delete() }, swipeToDelete)
+                } finally {
+                    input.scrubbing = false
+                }
             }
     ) {
         Column(
@@ -265,19 +272,34 @@ private fun DisplayCanvas(
     val reserve = if (hint == null) 0f else (hint.length * 8f + 28f).coerceIn(50f, 108f)
     val mainText = if (state.justEvaluated && answer != null) answer.text else state.formattedExpression
     val previewText = if (!state.justEvaluated && answer != null) answer.text else value?.formatted
+    val result = answer?.takeIf { state.justEvaluated && it !is AnswerForm.Linear }
+    val remainder = result as? AnswerForm.Remainder
     val content = DisplayContent(
         mainText, state.previousExpression.orEmpty(),
         if (error != null) errorMessage(error) else previewText.orEmpty(),
         error != null, live == null && (state.lastRoundedFlag || value?.isRounded == true),
         state.justEvaluated, state.editTick, state.tokens.firstOrNull()?.id,
-        state.restoreTick, state.clearTick, reserve, state.answerIndex
+        state.restoreTick, state.clearTick, reserve, state.answerIndex,
+        result, state.resultLabel.takeIf { result != null }
     )
     val font = remember { DisplayFont() }
+    val scrubbing = input.scrubbing && !state.justEvaluated
+    val targetMain = remember(content.expression, content.committed, content.badge, content.result) {
+        font.scene(content).main
+    }
     var frame by remember { mutableStateOf(font.scene(content)) }
+    // Post-equals edits always start from the decimal operand, even mid-transition.
+    val decimal = frame.decimal?.takeIf { frame.resultEdit != content.edit }
+    val scene = if (decimal == null) frame else frame.copy(
+        main = decimal, lower = Line(font.line(""), 143f, 30f, CalcPalette.TextSecondary),
+        answerIndex = 0, decimal = null, resultEdit = null
+    )
     var lastCommit by remember { mutableStateOf<Long?>(null) }
     val blink = remember { Animatable(1f) }
-    LaunchedEffect(content) {
+    LaunchedEffect(content, scrubbing) {
+        if (decimal != null) frame = scene
         val target = font.scene(content, frame)
+        if (scrubbing) frame = frame.copy(main = target.main)
         if (target != frame) {
             if (target.copy(firstTokenId = frame.firstTokenId) == frame) {
                 frame = target
@@ -296,8 +318,8 @@ private fun DisplayCanvas(
             }
         }
     }
-    LaunchedEffect(content.edit, content.expression, content.committed) {
-        if (content.committed) return@LaunchedEffect
+    LaunchedEffect(content.edit, content.expression, content.committed, scrubbing) {
+        if (content.committed || scrubbing) return@LaunchedEffect
         blink.snapTo(1f)
         delay(600)
         while (true) {
@@ -314,20 +336,20 @@ private fun DisplayCanvas(
             val width = constraints.maxWidth.toFloat()
             val unit = minOf(LocalDensity.current.density, constraints.maxHeight / 164f, width / 80f)
             if (unit <= 0f) return@BoxWithConstraints
-            val target = remember(content.expression, content.committed, content.badge, width, unit) {
-                LineLayout(font.scene(content).main, width, unit, font.paint.textSize)
+            val target = remember(targetMain, width, unit) {
+                LineLayout(targetMain, width, unit, font.paint.textSize)
             }
             androidx.compose.runtime.SideEffect { input.layout = target }
             val destination = target.caret(state.cursor)
             val position = remember { Animatable(destination, Offset.VectorConverter) }
-            LaunchedEffect(destination) {
-                position.animateTo(destination, spring(stiffness = 850f, dampingRatio = 0.93f))
+            LaunchedEffect(destination, scrubbing) {
+                if (scrubbing) position.snapTo(destination)
+                else position.animateTo(destination, spring(stiffness = 850f, dampingRatio = 0.93f))
             }
-            val scene = frame
             val layer = Modifier.matchParentSize()
-            val caret = { blink.value * scene.pen }
+            val caret = { if (scrubbing) 0f else blink.value * scene.pen }
             DisplayLine(font, scene.upper, width, unit, 2.5f, layer, caret)
-            DisplayLine(font, scene.main, width, unit, 4f, layer, caret) { position.value }
+            DisplayLine(font, if (scrubbing) targetMain else scene.main, width, unit, 4f, layer, caret) { position.value }
             DisplayLine(font, scene.lower, width, unit, 0f, layer, caret)
         }
         Column(Modifier.matchParentSize()) {
@@ -337,12 +359,12 @@ private fun DisplayCanvas(
                 actions.steps()
             }
             DisplayRegion(Modifier.weight(82f).testTag("main"), {
-                val visible = frame.main.run.text
+                val visible = if (scrubbing || result != null) content.expression else scene.main.run.text
                 if (content.committed && content.rounded) "≈ $visible" else visible
             }, content.expression.takeIf { content.committed }, onCopy)
             DisplayRegion(Modifier.weight(48f).testTag("preview"), {
-                if (!content.committed && content.rounded) "≈ ${content.preview}" else content.preview
-            }, previewText, onCopy)
+                remainder?.detail ?: if (!content.committed && content.rounded) "≈ ${content.preview}" else content.preview
+            }, remainder?.text ?: previewText, onCopy)
         }
         val badgeHeight = minOf(48.dp, maxHeight * (48f / 164f))
         val badgeY = androidx.compose.animation.core.animateDpAsState(
@@ -423,6 +445,16 @@ private fun DisplayLine(
     modifier: Modifier, blinkLevel: () -> Float, caretPosition: (() -> Offset)? = null
 ) {
     line.outgoing?.let { DisplayLine(font, it, width, unit, blurDp, modifier, blinkLevel) }
+    if (line.sharpness < 1f) {
+        if (line.sharpness > 0f) Box(modifier.graphicsLayer {
+            transformOrigin = TransformOrigin(1f, line.y * unit / size.height)
+            focusLayer(line.sharpness, blurDp, line.sharpness)
+        }) {
+            DisplayLine(font, line.copy(sharpness = 1f, outgoing = null), width, unit, blurDp,
+                Modifier.matchParentSize(), blinkLevel)
+        }
+        return
+    }
     val cells = line.run.cells
     if ((line.opacity <= 0f || cells.isEmpty()) && line.caret == 0f) return
     val digit = font.mark('0')
@@ -437,6 +469,10 @@ private fun DisplayLine(
     val bottom = layout.bottom
     val widest = layout.widest
     val scale = layout.scale
+    if (line.mixed != null) {
+        MixedNumber(font, line, layout, modifier)
+        return
+    }
     Canvas(modifier) {
         val canvas = drawContext.canvas.nativeCanvas
         if (line.approx > 0f && cells.isNotEmpty()) {
@@ -490,6 +526,41 @@ private fun DisplayLine(
     }
 }
 
+@Composable
+private fun MixedNumber(font: DisplayFont, line: Line, layout: LineLayout, modifier: Modifier) {
+    val mixed = requireNotNull(line.mixed)
+    val paint = font.paint
+    val digit = font.mark('0')
+    // Work in the font's design units so the bar, gaps and both sizes scale together.
+    val partScale = 0.6f
+    val (top, bottom) = remember(font, mixed) {
+        fun ink(text: String) = Rect().also { paint.getTextBounds(text, 0, text.length, it) }
+        ink(mixed.numerator) to ink(mixed.denominator)
+    }
+    val bar = maxOf(top.width(), bottom.width()) * partScale + paint.textSize * 0.09f
+    val stroke = paint.textSize * 0.044f
+    val gap = paint.textSize * 0.25f
+    val offset = digit.height * partScale / 2f + paint.textSize * 0.105f
+    val scale = layout.fit(layout.widest + gap + bar)
+    Canvas(modifier) {
+        val canvas = drawContext.canvas.nativeCanvas
+        paint.color = line.color.toArgb()
+        canvas.save()
+        canvas.translate(layout.end, layout.y)
+        canvas.scale(scale, scale)
+        line.run.cells.forEachSlot(0, layout.columns) { cell, x, _ ->
+            val center = if (cell.mark.char == '−') cell.mark.center else digit.center
+            canvas.drawMark(font, cell.mark, x - gap - bar, -center, line.opacity)
+        }
+        canvas.drawRoundRect(-bar, -stroke / 2, 0f, stroke / 2, stroke / 2, stroke / 2, paint)
+        canvas.translate(-bar / 2, 0f)
+        canvas.scale(partScale, partScale)
+        canvas.drawText(mixed.numerator, -top.exactCenterX(), -offset / partScale - digit.center, paint)
+        canvas.drawText(mixed.denominator, -bottom.exactCenterX(), offset / partScale - digit.center, paint)
+        canvas.restore()
+    }
+}
+
 // The canvas and temporary layers share the same unrounded, right-to-left advances.
 private inline fun List<Cell>.forEachSlot(row: Int, columns: Int, draw: (Cell, Float, Float) -> Unit) {
     val first = row * columns
@@ -537,20 +608,24 @@ private fun FocusGlyph(
                 clip = false
                 translationY = 0f
                 transformOrigin = TransformOrigin((center.x - left) / w, (center.y - top) / h)
-                alpha = level * opacity
-                scaleX = 0.94f + 0.06f * level
-                scaleY = scaleX
-                val radius = blurDp * (1f - level)
-                renderEffect = if (Build.VERSION.SDK_INT >= 31 && radius >= 0.25f) {
-                    val px = radius.dp.toPx()
-                    BlurEffect(px, px, TileMode.Decal)
-                } else null
+                focusLayer(level, blurDp, opacity)
             }
     ) {
         scale(factor, pivot = Offset.Zero) {
             drawText(text, color, topLeft = local / factor - Offset(0f, text.firstBaseline))
         }
     }
+}
+
+private fun GraphicsLayerScope.focusLayer(level: Float, blurDp: Float, opacity: Float) {
+    alpha = level * opacity
+    scaleX = 0.94f + 0.06f * level
+    scaleY = scaleX
+    val radius = blurDp * (1f - level)
+    renderEffect = if (Build.VERSION.SDK_INT >= 31 && radius >= 0.25f) {
+        val px = radius.dp.toPx()
+        BlurEffect(px, px, TileMode.Decal)
+    } else null
 }
 
 private fun android.graphics.Canvas.drawSlot(

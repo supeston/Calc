@@ -2,6 +2,9 @@ package dev.teffun.calc.ui.components
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -22,6 +25,7 @@ class DisplayActions(
 internal class InputGeometry {
     var origin = Offset.Zero
     var layout: LineLayout? = null
+    var scrubbing by mutableStateOf(false)
 }
 
 private enum class Gesture { WAIT, DELETE, UNDO, MOVE, SCRUB, IGNORE }
@@ -73,6 +77,7 @@ internal suspend fun PointerInputScope.displayGestures(
                 Gesture.IGNORE -> Unit
                 Gesture.MOVE -> if (action.move(layout!!.hit(pointer.position - origin).first)) action.tick()
                 Gesture.SCRUB -> {
+                    geometry.scrubbing = true
                     val count = (-delta.y / step).toInt()
                     if (steps != count && action.scrub(start, hit!!.second!!, count, first)) {
                         action.tick()
@@ -94,6 +99,7 @@ internal suspend fun PointerInputScope.displayGestures(
             if (gesture != Gesture.WAIT) pointer.consume()
             if (!pointer.pressed) break
         }
+        geometry.scrubbing = false
     }
 }
 
@@ -124,7 +130,9 @@ internal class LineLayout(
     }
     private val cap = line.em * unit
     private val rowLimit = cap + (minOf(cap, pitch) - cap) * rows.coerceAtMost(1f)
-    val scale = minOf(rowLimit / designSize, (end - start) / widest)
+    private val maxScale = rowLimit / designSize
+    fun fit(advance: Float) = minOf(maxScale, (end - start) / advance)
+    val scale = fit(widest)
 
     fun caret(slot: Int): Offset {
         val index = slot.coerceIn(0, cells.size)
